@@ -125,7 +125,7 @@ func TestAuthHeaderOnEveryRequest(t *testing.T) {
 		case r.Method == http.MethodGet:
 			okJSON(w, 200, `{"accounts":[],"pagination":{"total_pages":1}}`)
 		case r.Method == http.MethodPost:
-			okJSON(w, 201, `{"id":"tx-1"}`)
+			okJSON(w, 201, `{"id":"tx-1","amount_decimal":"12.34"}`)
 		default:
 			okJSON(w, 204, ``)
 		}
@@ -163,7 +163,7 @@ func TestRetryOn503ThenSuccess(t *testing.T) {
 			okJSON(w, 503, `{"error":"unavailable"}`)
 			return
 		}
-		okJSON(w, 201, `{"id":"tx-9","amount":"12.34","currency":"EUR"}`)
+		okJSON(w, 201, `{"id":"tx-9","amount":"12.34","amount_decimal":"12.34","currency":"EUR"}`)
 	})
 	rec := &sleepRecorder{}
 	c := newTestClient(t, f.srv.URL, rec)
@@ -352,7 +352,7 @@ func TestDryRunSendsNoWrites(t *testing.T) {
 
 func TestTransactionEnvelopeAndAmountString(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		okJSON(w, 201, `{"id":"tx-1"}`)
+		okJSON(w, 201, `{"id":"tx-1","amount_decimal":"12.34"}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
 
@@ -377,7 +377,7 @@ func TestTransactionEnvelopeAndAmountString(t *testing.T) {
 
 func TestUpdateAndDeleteTransactionPaths(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		okJSON(w, 200, `{"id":"tx-7"}`)
+		okJSON(w, 200, `{"id":"tx-7","amount_decimal":"12.34"}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
 	ctx := context.Background()
@@ -398,7 +398,7 @@ func TestUpdateAndDeleteTransactionPaths(t *testing.T) {
 
 func TestCreateSplitPostsSplitEnvelope(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		okJSON(w, 200, `{"transaction_id":"parent-1","amount":"12.34","amount_decimal":"12.34","amount_cents":1234,"currency":"EUR","children":[{"id":"c1","amount":"5.00"},{"id":"c2","amount":"7.34"}]}`)
+		okJSON(w, 200, `{"transaction_id":"parent-1","amount":"12.34","amount_decimal":"12.34","amount_cents":1234,"currency":"EUR","children":[{"id":"c1","amount":"5.00","amount_decimal":"5.00"},{"id":"c2","amount":"7.34","amount_decimal":"7.34"}]}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
 	lines := []SplitLine{
@@ -503,7 +503,7 @@ func wireString(t *testing.T, obj map[string]any, key string) string {
 
 func TestTransactionAmountFixedTwoDecimals(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		okJSON(w, 201, `{"id":"tx-1"}`)
+		okJSON(w, 201, `{"id":"tx-1","amount_decimal":"12.34"}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
 
@@ -515,6 +515,37 @@ func TestTransactionAmountFixedTwoDecimals(t *testing.T) {
 	tx := decodeBody(t, f.last().Body)["transaction"].(map[string]any)
 	if got := wireString(t, tx, "amount"); got != "5.00" {
 		t.Errorf("amount = %q, want \"5.00\"", got)
+	}
+}
+
+func TestTransactionAmountUsesAmountDecimal(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 201, `{"id":"tx-5","amount":"5.00","amount_decimal":"5.004","currency":"EUR"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	got, err := c.CreateTransaction(context.Background(), sampleTxRequest())
+	if err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+	want := decimal.RequireFromString("5.004")
+	if !got.Amount.Equal(want) {
+		t.Errorf("Amount = %s, want exact %s (from amount_decimal, not display amount)", got.Amount, want)
+	}
+}
+
+func TestTransactionMissingAmountDecimalIsError(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 201, `{"id":"tx-6","amount":"5.00","currency":"EUR"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	got, err := c.CreateTransaction(context.Background(), sampleTxRequest())
+	if err == nil {
+		t.Fatalf("CreateTransaction with no amount_decimal returned nil error, Amount = %v", got)
+	}
+	if got != nil {
+		t.Errorf("result = %+v, want nil on decode error", got)
 	}
 }
 
@@ -598,7 +629,7 @@ func TestValuationAmountFixedTwoDecimals(t *testing.T) {
 
 func TestSplitChildAmountFixedTwoDecimals(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		okJSON(w, 200, `{"transaction_id":"parent-1","children":[{"id":"c1","amount":"30.00"}]}`)
+		okJSON(w, 200, `{"transaction_id":"parent-1","children":[{"id":"c1","amount":"30.00","amount_decimal":"30.00"}]}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
 
@@ -615,7 +646,7 @@ func TestSplitChildAmountFixedTwoDecimals(t *testing.T) {
 
 func TestCreateSplitReturnsChildren(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		okJSON(w, 200, `{"transaction_id":"parent-1","amount":"12.34","amount_decimal":"12.34","amount_cents":1234,"currency":"EUR","children":[{"id":"c1","amount":"5.00"},{"id":"c2","amount":"7.34"}]}`)
+		okJSON(w, 200, `{"transaction_id":"parent-1","amount":"12.34","amount_decimal":"12.34","amount_cents":1234,"currency":"EUR","children":[{"id":"c1","amount":"5.00","amount_decimal":"5.00"},{"id":"c2","amount":"7.34","amount_decimal":"7.34"}]}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
 

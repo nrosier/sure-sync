@@ -15,6 +15,8 @@ package sure
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/shopspring/decimal"
 )
@@ -89,9 +91,10 @@ type tagEnvelope struct {
 // Transaction is a Sure transaction as returned by the API. The Parent field
 // is set on split children (shape assumed).
 type Transaction struct {
-	ID       string          `json:"id"`
-	Date     string          `json:"date"`
-	Amount   decimal.Decimal `json:"amount"`
+	ID   string `json:"id"`
+	Date string `json:"date"`
+	// Exact value from amount_decimal; amount is display-rounded and must not be used for comparison (SPEC §5, user decision).
+	Amount   decimal.Decimal `json:"-"`
 	Currency string          `json:"currency"`
 	Nature   string          `json:"nature"`
 	Name     string          `json:"name"`
@@ -101,6 +104,40 @@ type Transaction struct {
 	Excluded bool            `json:"excluded"`
 	Transfer *Ref            `json:"transfer"`
 	Parent   *Ref            `json:"parent"`
+}
+
+// UnmarshalJSON decodes a Transaction and sets Amount from amount_decimal. The
+// display amount field is ignored. A response without amount_decimal is an
+// error, so the sync never compares against a rounded value.
+func (t *Transaction) UnmarshalJSON(b []byte) error {
+	type plain Transaction
+	var aux struct {
+		plain
+		AmountDecimal *string `json:"amount_decimal"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if aux.AmountDecimal == nil {
+		return errors.New("sure: transaction response has no amount_decimal")
+	}
+	amount, err := decimal.NewFromString(*aux.AmountDecimal)
+	if err != nil {
+		return fmt.Errorf("sure: transaction amount_decimal is not a decimal: %w", err)
+	}
+	*t = Transaction(aux.plain)
+	t.Amount = amount
+	return nil
+}
+
+// MarshalJSON encodes Transaction with its exact Amount as amount_decimal. It
+// keeps dry-run synthetic results decodable through UnmarshalJSON.
+func (t Transaction) MarshalJSON() ([]byte, error) {
+	type plain Transaction
+	return json.Marshal(struct {
+		plain
+		AmountDecimal string `json:"amount_decimal"`
+	}{plain(t), t.Amount.String()})
 }
 
 // TransactionRequest is the body of POST and PATCH /api/v1/transactions.
