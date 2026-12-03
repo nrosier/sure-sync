@@ -60,13 +60,14 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Starting balance is a reconciliation valuation at the start date; the balance is the latest valuation plus later non-excluded transactions (SPEC §4.1).
 - Investment-to-bank transfers are one deposit or withdrawal trade with transfer_account_id (SPEC §4.3).
 - Bank-to-bank transfers need both legs, each with transfer_account_id pointing at the other; a single leg records no link (SPEC §4.3).
+- Bank-to-bank transfers are one unit: delete or update both Sure legs together. Deleting one leg leaves an unlinked double-counted transaction (SPEC §4.3, §5).
 - Wealthfolio DEPOSIT and WITHDRAWAL map to native deposit and withdrawal trades on the investment account (SPEC §4.4 item 5).
 
 ## OPEN ITEMS
 
 Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not this repo, and is the authority for payload shapes. The items below are open. Check each item against that spec before implementing the related code:
 
-None blocking. Untested: deleting one leg of a linked transfer; whether a pending transfer becomes confirmed (SPEC §4.3).
+Pending transfer: not seen to become confirmed within 37 seconds (SPEC §4.3).
 
 ## TESTING
 
