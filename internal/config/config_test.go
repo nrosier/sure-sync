@@ -8,9 +8,10 @@ import (
 )
 
 const (
-	fakeBaseURL = "https://sure.example.test"
-	fakeKey     = "test-key-not-real"
-	fakeUUID    = "11111111-2222-3333-4444-555555555555"
+	fakeBaseURL   = "https://sure.example.test"
+	fakeKey       = "test-key-not-real"
+	fakeUUID      = "11111111-2222-3333-4444-555555555555"
+	fakeStartDate = "2026-12-01"
 )
 
 // fakeEnv returns a getenv backed by a map, so the real environment is never read.
@@ -34,6 +35,7 @@ sure:
   api_key: yaml-key-not-real
 state_db_path: ./yaml/state.db
 rate_limit_rps: 2
+start_date: 2026-01-01
 `)
 	env := fakeEnv(map[string]string{
 		"SURE_BASE_URL":  fakeBaseURL,
@@ -65,6 +67,7 @@ func TestLoad_MissingAPIKeyRejectedWithoutEchoingSecrets(t *testing.T) {
 	env := fakeEnv(map[string]string{
 		"SURE_BASE_URL":   fakeBaseURL,
 		"SURE_API_KEY":    "",
+		"START_DATE":      fakeStartDate,
 		"ACTUAL_PASSWORD": secretLikeValue,
 	})
 
@@ -88,6 +91,7 @@ func TestLoad_InvalidBaseURLErrorDoesNotEchoValue(t *testing.T) {
 	env := fakeEnv(map[string]string{
 		"SURE_BASE_URL": badURL,
 		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
 	})
 
 	_, err := Load("", env)
@@ -107,6 +111,7 @@ account_map:
 	env := fakeEnv(map[string]string{
 		"SURE_BASE_URL": fakeBaseURL,
 		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
 	})
 
 	_, err := Load(path, env)
@@ -126,6 +131,7 @@ account_map:
 	env := fakeEnv(map[string]string{
 		"SURE_BASE_URL": fakeBaseURL,
 		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
 	})
 
 	cfg, err := Load(path, env)
@@ -141,6 +147,7 @@ func TestLoad_RateLimitDefaultsToFive(t *testing.T) {
 	env := fakeEnv(map[string]string{
 		"SURE_BASE_URL": fakeBaseURL,
 		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
 	})
 
 	cfg, err := Load("", env)
@@ -159,11 +166,84 @@ func TestLoad_NonPositiveRateLimitRejected(t *testing.T) {
 	env := fakeEnv(map[string]string{
 		"SURE_BASE_URL":  fakeBaseURL,
 		"SURE_API_KEY":   fakeKey,
+		"START_DATE":     fakeStartDate,
 		"RATE_LIMIT_RPS": "0",
 	})
 
 	_, err := Load("", env)
 	if err == nil || !strings.Contains(err.Error(), "RATE_LIMIT_RPS") {
 		t.Fatalf("expected RATE_LIMIT_RPS error, got %v", err)
+	}
+}
+
+func TestStartDateRequired(t *testing.T) {
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+	})
+
+	_, err := Load("", env)
+	if err == nil {
+		t.Fatal("expected error for missing START_DATE, got nil")
+	}
+	if !strings.Contains(err.Error(), "START_DATE") {
+		t.Errorf("error %q should name START_DATE", err.Error())
+	}
+}
+
+func TestStartDateInvalid(t *testing.T) {
+	for _, bad := range []string{"2026-13-01", "2026-12-01T00:00:00"} {
+		env := fakeEnv(map[string]string{
+			"SURE_BASE_URL": fakeBaseURL,
+			"SURE_API_KEY":  fakeKey,
+			"START_DATE":    bad,
+		})
+
+		_, err := Load("", env)
+		if err == nil {
+			t.Errorf("START_DATE %q: expected error, got nil", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "START_DATE") {
+			t.Errorf("START_DATE %q: error %q should name START_DATE", bad, err.Error())
+		}
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("START_DATE %q: error %q echoes the value", bad, err.Error())
+		}
+	}
+}
+
+func TestStartDateValid(t *testing.T) {
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+	})
+
+	cfg, err := Load("", env)
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.StartDate != fakeStartDate {
+		t.Errorf("StartDate = %q, want %q", cfg.StartDate, fakeStartDate)
+	}
+}
+
+func TestStartDateEnvOverride(t *testing.T) {
+	path := writeYAML(t, `
+start_date: 2026-01-01
+`)
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+	})
+
+	cfg, err := Load(path, env)
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.StartDate != fakeStartDate {
+		t.Errorf("StartDate = %q, want env value %q", cfg.StartDate, fakeStartDate)
 	}
 }
