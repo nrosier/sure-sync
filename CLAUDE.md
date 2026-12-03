@@ -60,7 +60,7 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Wealthfolio DEPOSIT and WITHDRAWAL map to native deposit and withdrawal trades on the investment account (SPEC §4.4 item 5).
 - Every transaction and trade sends an explicit `currency`; sure-sync never converts and never relies on Sure's default (SPEC §4.5).
 - Accounts are never created by sure-sync; they must be mapped in account_map to an existing Sure account (SPEC §4.1, B2).
-- Actual account currency comes from config `actual_currency` per account; the library provides none, and a missing entry is an error, never EUR by default (SPEC §3.1).
+- `actual_currency` is an override over the budget default currency (`getPreferences`); a missing value with no default is an error (SPEC §3.1).
 - start_date is required; starting balances come from the export, not the API (SPEC §5, E2, E3).
 
 ## OPEN ITEMS
