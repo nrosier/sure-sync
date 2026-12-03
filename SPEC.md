@@ -89,8 +89,7 @@ Map Wealthfolio activities into Sure's polymorphic investment ledger:
    - Record as a cash outflow on the investment account: `nature: "expense"`, `amount: abs(tax_amount)`, `category_id` mapped to a configurable `"Investment Taxes"` category (D2), and descriptive `notes` (e.g., `"Withholding Tax - IBM"` or `"TOB - IWDA.AS"`).
    - Verified (R3): `POST /api/v1/transactions` accepts this on an investment account with no `category_id`.
 4. **`FEE` (Account / Custody Fee) → `POST /api/v1/transactions`:**
-   - Standalone account fees not attached to a trade go as `nature: "expense"`, `investment_activity_label: "Fee"`, `category_id` mapped to `"Investment Fees"`.
-   - OPEN: `POST /api/v1/transactions` does not accept `investment_activity_label` (see F3 and item 3), so this mapping needs a decision. The native option is trade type `fee`.
+   - Standalone account or custody fees not attached to a trade go as trade type `fee` via `POST /api/v1/trades`, with a positive `amount` and no `category_id`. This was accepted on the playground and stored as +0.10 (R-fee).
 5. **`DEPOSIT` / `WITHDRAWAL` → `POST /api/v1/transactions`:**
    - Record with `kind: "investment_contribution"` (or link as a transfer if matched with an Actual Budget bank transfer) so Sure separates capital inflows from portfolio returns.
    - OPEN: `kind` is read-only in responses and cannot be set on write. The native option is trade types `deposit` and `withdrawal`.
