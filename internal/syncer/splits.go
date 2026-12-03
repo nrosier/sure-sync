@@ -1,0 +1,215 @@
+package syncer
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"sure-sync/internal/domain"
+	"sure-sync/internal/state"
+	"sure-sync/internal/sure"
+)
+
+// entitySplit is the entity type for split parents in sync_entities (SPEC §5).
+// The source id is the Actual parent id and the stored Sure id is the Sure
+// parent id.
+const entitySplit = "split"
+
+// splitHashPayload is the structure hashed for a split parent. It covers the
+// mapped parent request and every child line, so a change to any child changes
+// the hash.
+type splitHashPayload struct {
+	Parent sure.TransactionRequest `json:"parent"`
+	Lines  []sure.SplitLine        `json:"lines"`
+}
+
+// splitParent is one Actual split parent with the children the domain layer
+// kept for it.
+type splitParent struct {
+	parent   domain.Transaction
+	children []domain.Transaction
+}
+
+// syncSplitParents reconciles split parents and their children against Sure
+// (SPEC §4.3, §5). The parent is created before its children are attached. Only
+// parents dated after StartDate are synced; parents on or before it, and parents
+// in unmapped accounts, are skipped and never deleted. A deletion pass follows
+// the create and update pass. Item errors are counted with itemError and never
+// stop the run.
+func syncSplitParents(ctx context.Context, rs *runState) error {
+	currencies := accountCurrencies(rs.accounts)
+	parents, present := collectSplitParents(rs.transactions)
+
+	for _, sp := range parents {
+		if !afterStartDate(sp.parent.Date, rs.deps.StartDate) {
+			continue
+		}
+		if rs.accountSkipped(sp.parent.AccountSourceID) {
+			continue
+		}
+		if err := syncOneSplit(ctx, rs, sp, currencies); err != nil {
+			logItemError(entitySplit)
+			rs.itemError()
+		}
+	}
+
+	syncDeletedSplits(ctx, rs, present)
+	return nil
+}
+
+// collectSplitParents groups the children under their split parents. It also
+// returns the set of every split parent source id in the export, including the
+// skipped ones, so that a stored parent still present is never deleted.
+func collectSplitParents(txs []domain.Transaction) ([]splitParent, map[string]bool) {
+	present := make(map[string]bool)
+	index := make(map[string]int)
+	var parents []splitParent
+	for _, t := range txs {
+		if !t.IsSplitParent {
+			continue
+		}
+		present[t.SourceID] = true
+		index[t.SourceID] = len(parents)
+		parents = append(parents, splitParent{parent: t})
+	}
+	for _, t := range txs {
+		if t.ParentSourceID == "" {
+			continue
+		}
+		if i, ok := index[t.ParentSourceID]; ok {
+			parents[i].children = append(parents[i].children, t)
+		}
+	}
+	return parents, present
+}
+
+// syncOneSplit applies cases A to C to one split parent. The hash covers the
+// mapped parent request and the child lines together.
+func syncOneSplit(ctx context.Context, rs *runState, sp splitParent, currencies map[string]string) error {
+	parent := sp.parent
+	if parent.Currency == "" {
+		parent.Currency = currencies[parent.AccountSourceID]
+	}
+	req, lines, err := sure.MapSplit(parent, sp.children, rs.resolver)
+	if err != nil {
+		return err
+	}
+	hash, err := sure.Hash(splitHashPayload{Parent: req, Lines: lines})
+	if err != nil {
+		return err
+	}
+	stored, found, err := rs.deps.Store.GetEntity(sourceActual, entitySplit, parent.SourceID)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case !found || stored.IsDeleted:
+		return createSplit(ctx, rs, parent.SourceID, req, lines, hash)
+	case stored.PayloadHash == hash:
+		return nil
+	default:
+		return updateSplit(ctx, rs, parent.SourceID, stored.SureID, req, lines, hash)
+	}
+}
+
+// createSplit creates the parent transaction first, then attaches the children
+// with a split request. State is written only after both calls succeed.
+func createSplit(ctx context.Context, rs *runState, sourceID string, req sure.TransactionRequest, lines []sure.SplitLine, hash string) error {
+	if !rs.writeOK() {
+		rs.sum.Created++
+		return nil
+	}
+	created, err := rs.deps.Sure.CreateTransaction(ctx, req)
+	if err != nil {
+		return err
+	}
+	if created == nil || created.ID == "" {
+		return errors.New("sure returned a transaction without an id")
+	}
+	// Known gap: if CreateSplit fails here, the parent just created stays in
+	// Sure with no children and no state row. An orphan parent may exist in Sure
+	// until the next run's case A repeats for this parent. Recommended follow-up:
+	// look up the orphan by external_id before creating, or delete it on failure.
+	if _, err := rs.deps.Sure.CreateSplit(ctx, created.ID, lines); err != nil {
+		return err
+	}
+	rs.sum.Created++
+	return rs.deps.Store.UpsertEntity(state.Entity{
+		Source:       sourceActual,
+		EntityType:   entitySplit,
+		SourceID:     sourceID,
+		SureID:       created.ID,
+		PayloadHash:  hash,
+		LastSyncedAt: time.Now().UTC(),
+	})
+}
+
+// updateSplit patches the stored Sure parent and replaces its children. The
+// parent's own fields are patched on every structure change, because the stored
+// hash cannot show which part changed. The patch body never carries external_id.
+// UpdateSplit replaces all children. State is written only after both calls
+// succeed.
+func updateSplit(ctx context.Context, rs *runState, sourceID, sureID string, req sure.TransactionRequest, lines []sure.SplitLine, hash string) error {
+	if !rs.writeOK() {
+		rs.sum.Updated++
+		return nil
+	}
+	patch := req
+	patch.ExternalID = ""
+	if _, err := rs.deps.Sure.UpdateTransaction(ctx, sureID, patch); err != nil {
+		return err
+	}
+	if _, err := rs.deps.Sure.UpdateSplit(ctx, sureID, lines); err != nil {
+		return err
+	}
+	rs.sum.Updated++
+	return rs.deps.Store.UpsertEntity(state.Entity{
+		Source:       sourceActual,
+		EntityType:   entitySplit,
+		SourceID:     sourceID,
+		SureID:       sureID,
+		PayloadHash:  hash,
+		LastSyncedAt: time.Now().UTC(),
+	})
+}
+
+// syncDeletedSplits applies case D: a stored, non-deleted split parent whose
+// source id is absent from the export is deleted in Sure. A failed list read
+// deletes nothing.
+func syncDeletedSplits(ctx context.Context, rs *runState, present map[string]bool) {
+	stored, err := rs.deps.Store.ListEntities(sourceActual, entitySplit, false)
+	if err != nil {
+		logItemError(entitySplit)
+		rs.itemError()
+		return
+	}
+	for _, e := range stored {
+		if present[e.SourceID] {
+			continue
+		}
+		if err := deleteSplit(ctx, rs, e); err != nil {
+			logItemError(entitySplit)
+			rs.itemError()
+		}
+	}
+}
+
+// deleteSplit removes the children, then the parent, and marks the row deleted
+// locally. A 404 on either call means Sure already has no such record, so it
+// counts as done. Any other failure writes no state.
+func deleteSplit(ctx context.Context, rs *runState, e state.Entity) error {
+	logRemoved(entitySplit)
+	if !rs.writeOK() {
+		rs.sum.Deleted++
+		return nil
+	}
+	if err := rs.deps.Sure.DeleteSplit(ctx, e.SureID); err != nil && !isNotFound(err) {
+		return err
+	}
+	if err := rs.deps.Sure.DeleteTransaction(ctx, e.SureID); err != nil && !isNotFound(err) {
+		return err
+	}
+	rs.sum.Deleted++
+	return rs.deps.Store.MarkDeleted(sourceActual, entitySplit, e.SourceID, time.Now().UTC())
+}

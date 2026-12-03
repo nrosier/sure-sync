@@ -100,7 +100,7 @@ func defaultStages() []stage {
 		{name: "valuations", run: syncValuations},
 		{name: "transactions", run: syncStandardTransactions},
 		// engine-T8 fills split parents and transfer pairs.
-		{name: "split_parents", run: noopStage},
+		{name: "split_parents", run: syncSplitParents},
 		{name: "transfer_pairs", run: noopStage},
 		{name: "deletions", run: noopStage},
 	}
