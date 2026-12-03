@@ -16,27 +16,28 @@ Sure acts strictly as a read-only consolidated net-worth and reporting dashboard
 - **Configuration:** Support environment variables and/or a YAML config file (`config.yaml`), plus CLI flags (`--once`, `--dry-run`, `--full-resync`, `--config`).
 - **Scheduling:** Support both one-shot execution (`--once` for cron/systemd) and built-in daemon mode (`SYNC_INTERVAL`, e.g., `1h` or cron expression).
 - **Logging:** Structured JSON or clean human-readable logging using standard library `log/slog`.
+- **Node helper:** `tools/actual-helper/` uses `@actual-app/api` (Node 20.12+) for Actual reads. It is the only Node component.
 
 ---
 
 ## 3. Data Sources & Ingestion Strategy
 
 ### 3.1 Actual Budget Reader
-Actual Budget stores data as CRDTs on its sync server and caches an unencrypted SQLite database (`db.sqlite`) locally when accessed via the official CLI/API. Support reading Actual Budget via **configurable adapter** (preferring direct SQLite read of a synced local cache, or shelling out to `@actual-app/cli` / `@actual-app/api` node helper if configured):
-- **Accounts (`accounts`):** `id`, `name`, `offbudget`, `closed`, `tombstone`.
-- **Categories (`categories` & `category_groups`):** 2-level hierarchy (`Category Group` → `Category`), filtering `tombstone = 0`.
-- **Transactions (`transactions`):**
+Actual Budget is read through the official `@actual-app/api` Node client, which downloads the budget into a local cache and reads it. The helper lives in `tools/actual-helper/` and is read-only: it calls only `init`, `downloadBudget`, `shutdown`, `getAccounts`, `getCategoryGroups`, `getCategories`, `getPayees`, and `getTransactions`, and never calls `sync` or a write function (S1, S3).
+- **Accounts (`getAccounts`):** `id`, `name`, `offbudget`, `closed`, `tombstone`.
+- **Categories (`getCategoryGroups` & `getCategories`):** 2-level hierarchy (`Category Group` → `Category`), filtering `tombstone = 0`.
+- **Transactions (`getTransactions`):**
   - Filter out deleted rows (`tombstone = 1`).
-  - Handle **Split Transactions**: Identify parent rows (`is_parent = 1`) and link child rows (`parent_id = parent.id`).
-  - Handle **Transfers**: Identify paired transfer rows via `transfer_id` / `transferred_id`.
+  - Handle **Split Transactions**: Identify parent rows (`is_parent = 1`) and link child rows (`parent_id = parent.id`). (to-verify: field names on the API object)
+  - Handle **Transfers**: Identify paired transfer rows via `transfer_id` / `transferred_id`. (to-verify: field names on the API object)
   - Parse `#tags` from transaction `notes`.
-  - Convert Actual's integer cents (e.g., `-7550` = `-75.50`) using `decimal.New(amount, -2)`.
+  - Convert Actual's integer cents (e.g., `-7550` = `-75.50`) using `decimal.New(amount, -2)`. Verified: amounts arrive as integers (S4).
 
 ### 3.2 Wealthfolio Reader
-Read directly from Wealthfolio's local SQLite database (`app.db` in read-only mode `mode=ro&_busy_timeout=5000`):
+Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) using a read-only personal access token (`WF_MCP_TOKEN`). Only read tools are called. The client allowlists read tools by name, because the server also exposes write-capable tools such as `prepare_budget_change` and `create_categorization_rule` (S2, S3). Live-verified: initialize returns 200 and a session id (S4). The `app.db` direct read is dropped. The activity read is `search_activities`; its argument names are to-verify.
 - **Accounts (`accounts`):** `id`, `name`, `currency`, `account_type`, `is_active`.
 - **Assets / Securities (`assets`):** `id`, `symbol`, `name`, `asset_type`, `currency` (map Yahoo-compatible symbols like `TICK.A`, `TICK.D`).
-- **Activities (`activities`):**
+- **Activities (`search_activities`):** Wealthfolio's search result rows use `date` and `comment`, not `activity_date` and `notes` (to-verify against a live `search_activities` call). The field names below are the database names and are mapped to the result rows.
   - `BUY` / `SELL`: `id`, `account_id`, `asset_id`, `activity_date`, `quantity`, `unit_price`, `fee`, `currency`, `notes`.
   - `DIVIDEND` / `INTEREST`: `id`, `account_id`, `asset_id`, `activity_date`, `amount` (or `quantity * unit_price`), `fee`, `currency`, `notes`.
   - `TAX` (Withholding tax / Belgian TOB): `id`, `account_id`, `asset_id`, `activity_date`, `fee` / `amount`, `currency`, `notes`.
@@ -158,10 +159,10 @@ sure-sync/
 │   │   └── models.go               # Canonical normalized domain models (Account, Category, Tx, Trade)
 │   ├── actual/
 │   │   ├── reader.go               # Interface for Actual Budget data source
-│   │   ├── sqlite_reader.go        # Direct read-only SQLite reader for Actual db.sqlite
+│   │   ├── helper_reader.go        # Reads Actual via tools/actual-helper JSON output
 │   │   └── cli_reader.go           # Optional wrapper around @actual-app/cli / node script
 │   ├── wealthfolio/
-│   │   └── sqlite_reader.go        # Read-only SQLite reader for Wealthfolio app.db
+│   │   └── mcp_reader.go           # Read-only MCP client for Wealthfolio /mcp (read tools allowlisted)
 │   ├── sure/
 │   │   ├── client.go               # HTTP client with retries, rate-limit backoff (429), auth
 │   │   ├── types.go                # Sure REST API request/response DTOs
@@ -183,7 +184,7 @@ sure-sync/
 
 1. **Dry-Run Mode (`--dry-run`):** Executes full source reads, normalization, and hash diffs against `sync_state.db`, logging every `CREATE`, `UPDATE`, and `DELETE` operation that *would* occur without mutating Sure or `sync_state.db`.
 2. **Rate Limiting & Retries:** Implement exponential backoff on HTTP `429` and `5xx` responses from Sure, with configurable request pacing (`RATE_LIMIT_RPS`, default `5` req/s) so bulk historical imports (10,000+ transactions) don't overwhelm the Sure Ruby/Rails server.
-3. **Database Locking Safety:** Always open Actual Budget's `db.sqlite` and Wealthfolio's `app.db` with `?mode=ro&_busy_timeout=5000` (and optionally copy to a temp snapshot before reading) so `sure-sync` never locks or corrupts active databases.
+3. **Database Locking Safety:** Neither source database is opened directly. Actual is read through its API client and Wealthfolio through its MCP server, both read-only (S1, S2).
 4. **Account & Category Allow/Deny Lists:** Support `exclude_accounts` and `exclude_categories` in `config.yaml` (e.g., to prevent double-counting if an investment account is tracked in both Actual as an off-budget balance and in Wealthfolio with full trades).
 5. **Reconciliation Summary & Post-Sync Hook:** At the end of each run, log counts (`created`, `updated`, `deleted`, `skipped`, `errors`) and optionally trigger Sure's household balance recalculation endpoint if new historical backdated entries were inserted.
 6. **Testing:**
@@ -196,6 +197,6 @@ sure-sync/
 
 1. **Milestone 1 — Scaffolding & State Store:** Set up Go module, `config.go`, `domain/models.go`, and `state/store.go` (`sync_state.db` schema + SHA-256 hash helpers).
 2. **Milestone 2 — Sure API Client:** Implement `internal/sure/client.go` and `types.go` covering accounts, categories, tags, transactions, splits, and trades, with retry/backoff and `--dry-run` wrapper.
-3. **Milestone 3 — Wealthfolio Reader & Sync:** Implement `wealthfolio/sqlite_reader.go` and mapping for `BUY`, `SELL`, `DIVIDEND`, `INTEREST`, `TAX`, `FEE`, and `DEPOSIT`/`WITHDRAWAL`.
-4. **Milestone 4 — Actual Budget Reader & Sync:** Implement `actual/sqlite_reader.go` (categories, tags, transactions, splits, transfers) and integrate into `syncer/engine.go`.
+3. **Milestone 3 — Wealthfolio Reader & Sync:** Implement the Wealthfolio MCP reader (`wealthfolio/mcp_reader.go`) and mapping for `BUY`, `SELL`, `DIVIDEND`, `INTEREST`, `TAX`, `FEE`, and `DEPOSIT`/`WITHDRAWAL`.
+4. **Milestone 4 — Actual Budget Reader & Sync:** Implement the Actual reader over the Node helper (`actual/cli_reader.go` or equivalent) (categories, tags, transactions, splits, transfers) and integrate into `syncer/engine.go`.
 5. **Milestone 5 — CLI, Scheduler, Docker & Tests:** Wire up `--once`, `--dry-run`, daemon loop, `status` and `accounts` subcommands (D5), `Dockerfile`, `config.example.yaml`, and end-to-end idempotency tests.

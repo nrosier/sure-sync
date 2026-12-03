@@ -26,8 +26,8 @@ Planned commands (planned; verify once go.mod exists and update this section):
   - `cmd/sure-sync`: CLI flags, config loading, signal handling, scheduler loop.
   - `internal/config`: YAML and env config parsing and validation.
   - `internal/domain`: canonical normalized models (Account, Category, Tx, Trade).
-  - `internal/actual`: reader interface, direct SQLite reader, and optional CLI/node wrapper for Actual Budget.
-  - `internal/wealthfolio`: read-only SQLite reader for Wealthfolio `app.db`.
+  - `internal/actual`: reader interface, reader over the `tools/actual-helper` JSON output, and optional CLI/node wrapper for Actual Budget.
+  - `internal/wealthfolio`: read-only MCP client for Wealthfolio `/mcp` (read tools allowlisted).
   - `internal/sure`: HTTP client with retry and auth, DTOs, and domain-to-DTO mapping.
   - `internal/state`: `sync_state.db` repository and SHA-256 hashing.
   - `internal/syncer`: ordered reconciliation, dry-run diffing, and metrics.
@@ -39,7 +39,8 @@ Planned commands (planned; verify once go.mod exists and update this section):
 
 - Use `decimal.Decimal` (`github.com/shopspring/decimal`) for all money, shares, prices, and fees. Never `float64` (SPEC §2).
 - Actual amounts are integer cents. Convert with `decimal.New(amount, -2)` (SPEC §3.1).
-- Both source DBs are opened read-only with `mode=ro&_busy_timeout=5000` (SPEC §7.3).
+- Sources are read-only: Actual through the API helper (never sync or writes), Wealthfolio through MCP with a read-only token and an allowlist of read tools (SPEC §7.3, S3).
+- Never call a Wealthfolio tool that is not on the read allowlist (SPEC §3.2).
 - Sign convention: Actual amount `< 0` maps to `expense` with `abs(amount)`; `> 0` maps to `income` (SPEC §4.3).
 - Trades must not send `category_id` (SPEC §4.4, item 1).
 - Transfers must not be double-counted as income and expense; the Sure representation is an open item (SPEC §4.3).
@@ -60,6 +61,8 @@ Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not th
 - Opening/anchor balance: POST /api/v1/valuations exists but has no DELETE; its effect on opening balance is unknown (SPEC §4.1, R7).
 - DEPOSIT/WITHDRAWAL mapping: kind is read-only; native trade types deposit and withdrawal exist (SPEC §4.4 item 5).
 - Transfer representation: linking, since kind is read-only (SPEC §4.3).
+- Wealthfolio `search_activities` argument names and the `date`/`comment` field names: not live-called (SPEC §3.2).
+- Actual `getTransactions` date format and transfer/split field names on the API object: to-verify (SPEC §3.1).
 
 ## TESTING
 
