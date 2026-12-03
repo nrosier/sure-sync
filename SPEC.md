@@ -57,7 +57,7 @@ Each activity's `currency` field is authoritative for its amount (verified: 42 U
 Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API_KEY>` header (F1). Reference Sure's OpenAPI spec (`/docs/api/openapi.yaml`) for exact payload schemas.
 
 ### 4.1 Accounts
-- Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping (`account_map` in `config.yaml`) only. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4).
+- Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping (`account_map` in `config.yaml`) only. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4). Accounts are never auto-created: Sure's API cannot create them (B2). Every Actual account that syncs needs a mapping in account_map to an existing Sure account. Unmapped accounts are reported and skipped.
 - **Important:** Starting balances (D2): create one reconciliation valuation per account at the chosen start date, set to the Actual balance on that date (POST /api/v1/valuations). Sync only transactions after that date. Sure has no API to set an opening balance, and the balance equals the latest valuation plus later non-excluded transactions (verified on the playground, one account).
 
 ### 4.2 Categories & Tags (Actual Budget → Sure)
@@ -114,6 +114,8 @@ The sync must always send `currency` explicitly. Do not rely on Sure's default, 
 Balance-sheet totals convert to the family currency on read (spec: GET /api/v1/balance_sheet). That conversion is Sure's, not sure-sync's.
 
 Open: how Sure converts USD balances in reports; not tested.
+
+- Open (B3): the production Sure account for the 42 Wealthfolio USD activities is not chosen. Options considered: a new USD investment account, or a EUR account holding USD records. The playground's Account G account was changed to USD for testing (B3, B5).
 
 ---
 
@@ -216,6 +218,8 @@ sure-sync/
 ---
 
 ## 8. Implementation Milestones for the Coding Agent
+
+First build scope (B1): Actual Budget only (Milestones 1, 2, and 4, plus the CLI in 5). Wealthfolio (Milestone 3) follows after the USD account question is settled. Commit each milestone to main separately (B4).
 
 1. **Milestone 1 — Scaffolding & State Store:** Set up Go module, `config.go`, `domain/models.go`, and `state/store.go` (`sync_state.db` schema + SHA-256 hash helpers).
 2. **Milestone 2 — Sure API Client:** Implement `internal/sure/client.go` and `types.go` covering accounts, categories, tags, transactions, splits, and trades, with retry/backoff and `--dry-run` wrapper.

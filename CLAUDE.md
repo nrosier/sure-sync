@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## STATUS
 
-Greenfield. No code exists yet. `SPEC.md` is the source of truth for design. Implement in the order given in SPEC §8, Milestones 1 to 5.
+Greenfield. No code exists yet. `SPEC.md` is the source of truth for design. The first build is Actual Budget only (B1): Milestones 1, 2, and 4, plus the CLI in 5. Wealthfolio (Milestone 3) comes later. Accounts are mapped, never created (B2). Implement in the order given in SPEC §8.
 
 ## COMMANDS
 
@@ -47,7 +47,6 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - `exclude_accounts` and `exclude_categories` are honored (SPEC §7.4).
 - `--dry-run` must not mutate Sure or `sync_state.db` (SPEC §7.1).
 - Pure-Go SQLite driver, no CGO (SPEC §2).
-- sure-sync never creates Sure accounts. Every account must be in account_map with a Sure UUID (SPEC §4.1).
 - Withholding tax is a categorized expense transaction. Dividends and interest are trade types (SPEC §4.4).
 - Standalone fees are trade type `fee`, not categorized transactions (SPEC §4.4 item 4).
 - Actual Budget and Wealthfolio are READ-ONLY. sure-sync never writes to them (user rule).
@@ -63,6 +62,7 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Bank-to-bank transfers are one unit: delete or update both Sure legs together. Deleting one leg leaves an unlinked double-counted transaction (SPEC §4.3, §5).
 - Wealthfolio DEPOSIT and WITHDRAWAL map to native deposit and withdrawal trades on the investment account (SPEC §4.4 item 5).
 - Every transaction and trade sends an explicit `currency`; sure-sync never converts and never relies on Sure's default (SPEC §4.5).
+- Accounts are never created by sure-sync; they must be mapped in account_map to an existing Sure account (SPEC §4.1, B2).
 
 ## OPEN ITEMS
 
@@ -71,6 +71,8 @@ Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not th
 Pending transfer: not seen to become confirmed within 37 seconds (SPEC §4.3).
 
 Sure's reports: how USD balances convert to the family currency; not tested (SPEC §4.5).
+
+USD account for Wealthfolio's 42 USD activities: not chosen (SPEC §4.5, B3).
 
 ## TESTING
 
