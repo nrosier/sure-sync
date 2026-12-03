@@ -100,6 +100,12 @@ func MapTransactionWithPeer(t domain.Transaction, peerAccountSourceID string, r 
 // carries the net absolute amount. Each child becomes a SplitLine. Children
 // must sum to the parent using signed amounts (income positive, expense
 // negative).
+//
+// When parent.ChildrenExcluded is true, some children were dropped by an
+// exclusion, so the signed sum check is skipped and the kept children are
+// returned as the split lines. A parent with ChildrenExcluded and no kept
+// children returns an error, because a split needs at least one line; the
+// caller decides to skip such a parent and count it.
 func MapSplit(parent domain.Transaction, children []domain.Transaction, r Resolver) (TransactionRequest, []SplitLine, error) {
 	parentReq, err := MapTransaction(parent, r)
 	if err != nil {
@@ -128,6 +134,12 @@ func MapSplit(parent domain.Transaction, children []domain.Transaction, r Resolv
 		lines = append(lines, line)
 	}
 
+	if parent.ChildrenExcluded {
+		if len(lines) == 0 {
+			return TransactionRequest{}, nil, errors.New("split has no kept children")
+		}
+		return parentReq, lines, nil
+	}
 	if !childSum.Equal(signed(parentReq.Amount, parent.Nature)) {
 		return TransactionRequest{}, nil, errors.New("split children do not sum to parent")
 	}

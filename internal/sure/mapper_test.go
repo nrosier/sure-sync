@@ -163,6 +163,50 @@ func TestMapSplitSumMismatch(t *testing.T) {
 	}
 }
 
+func TestMapSplitExcludedChildrenSkipsSumCheck(t *testing.T) {
+	parent := baseTx()
+	parent.ChildrenExcluded = true
+	children := []domain.Transaction{
+		{SourceID: "c-1", AccountSourceID: "act-acc-1", Amount: decimal.RequireFromString("30.00"), Nature: domain.NatureExpense, Currency: "EUR"},
+	}
+	req, lines, err := MapSplit(parent, children, mapperResolver())
+	if err != nil {
+		t.Fatalf("excluded children: unexpected error: %v", err)
+	}
+	if got := moneyJSON(t, req.Amount); got != `"75.50"` {
+		t.Errorf("parent amount = %s, want \"75.50\"", got)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("lines = %d, want 1", len(lines))
+	}
+	if got := moneyJSON(t, lines[0].Amount); got != `"30.00"` {
+		t.Errorf("line 0 amount = %s, want \"30.00\"", got)
+	}
+}
+
+func TestMapSplitExcludedNoKeptChildrenErrors(t *testing.T) {
+	parent := baseTx()
+	parent.ChildrenExcluded = true
+	_, _, err := MapSplit(parent, nil, mapperResolver())
+	if err == nil {
+		t.Fatal("excluded with no kept children: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "no kept children") {
+		t.Errorf("error = %q, want it to contain \"no kept children\"", err.Error())
+	}
+}
+
+func TestMapSplitNormalSumStillChecked(t *testing.T) {
+	parent := baseTx()
+	parent.ChildrenExcluded = false
+	children := []domain.Transaction{
+		{SourceID: "c-1", AccountSourceID: "act-acc-1", Amount: decimal.RequireFromString("30.00"), Nature: domain.NatureExpense, Currency: "EUR"},
+	}
+	if _, _, err := MapSplit(parent, children, mapperResolver()); err == nil {
+		t.Fatal("normal split with mismatched sum: expected error, got nil")
+	}
+}
+
 func TestMapSplitSumOK(t *testing.T) {
 	parent := baseTx()
 	children := []domain.Transaction{
