@@ -53,6 +53,7 @@ type Config struct {
 	SyncInterval      string
 	RateLimitRPS      float64
 	AccountMap        map[string]string // source account id -> Sure account UUID
+	ActualCurrency    map[string]string // Actual account id -> ISO 4217 currency code
 	ExcludeAccounts   []string
 	ExcludeCategories []string
 	Actual            ActualConfig
@@ -82,6 +83,7 @@ type fileConfig struct {
 	SyncInterval      string            `yaml:"sync_interval"`
 	RateLimitRPS      *float64          `yaml:"rate_limit_rps"`
 	AccountMap        map[string]string `yaml:"account_map"`
+	ActualCurrency    map[string]string `yaml:"actual_currency"`
 	ExcludeAccounts   []string          `yaml:"exclude_accounts"`
 	ExcludeCategories []string          `yaml:"exclude_categories"`
 	Actual            fileActual        `yaml:"actual"`
@@ -115,10 +117,11 @@ func Load(path string, getenv func(string) string) (Config, error) {
 	}
 
 	cfg := Config{
-		ConfigPath:   path,
-		StateDBPath:  DefaultStateDBPath,
-		RateLimitRPS: DefaultRateLimitRPS,
-		AccountMap:   map[string]string{},
+		ConfigPath:     path,
+		StateDBPath:    DefaultStateDBPath,
+		RateLimitRPS:   DefaultRateLimitRPS,
+		AccountMap:     map[string]string{},
+		ActualCurrency: map[string]string{},
 	}
 
 	if path != "" {
@@ -161,6 +164,9 @@ func applyFile(path string, cfg *Config) error {
 	}
 	for k, v := range fc.AccountMap {
 		cfg.AccountMap[k] = v
+	}
+	for k, v := range fc.ActualCurrency {
+		cfg.ActualCurrency[k] = v
 	}
 	if fc.ExcludeAccounts != nil {
 		cfg.ExcludeAccounts = fc.ExcludeAccounts

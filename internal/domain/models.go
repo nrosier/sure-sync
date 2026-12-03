@@ -47,6 +47,8 @@ type Category struct {
 	Name     string
 	// ParentSourceID is empty for top-level groups.
 	ParentSourceID string
+	// Hidden marks a category or group hidden in the source budget.
+	Hidden bool
 }
 
 // Transaction is a standard cash transaction (bank or budget account).
