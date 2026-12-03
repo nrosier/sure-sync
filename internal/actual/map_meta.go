@@ -8,10 +8,12 @@ import (
 
 // MapAccounts converts Actual accounts into domain accounts. Accounts excluded
 // by f are dropped before the currency check, so an excluded account needs no
-// currency entry. Every other account must have a non-empty entry in
-// currencies, keyed by Actual account id. A missing entry is an error that
-// names the account index only; no default currency is applied. Closed and
-// off-budget accounts are kept and flagged.
+// currency. An account's currency is resolved in this order: its non-empty
+// entry in currencies (keyed by Actual account id, the actual_currency
+// override); otherwise the budget's DefaultCurrencyCode from
+// e.Preferences, when present and non-empty. An account with neither is an
+// error that names the account index only. No currency is hard-coded. Closed
+// and off-budget accounts are kept and flagged.
 func MapAccounts(e Export, f Filters, currencies map[string]string) ([]domain.Account, error) {
 	out := make([]domain.Account, 0, len(e.Accounts))
 	for i, a := range e.Accounts {
@@ -20,8 +22,11 @@ func MapAccounts(e Export, f Filters, currencies map[string]string) ([]domain.Ac
 			continue
 		}
 		cur := currencies[a.ID]
+		if cur == "" && e.Preferences != nil {
+			cur = e.Preferences.DefaultCurrencyCode
+		}
 		if cur == "" {
-			return nil, fmt.Errorf("actual account at index %d has no actual_currency entry in config", i)
+			return nil, fmt.Errorf("actual account at index %d has no currency: set actual_currency for it or a budget default currency", i)
 		}
 		out = append(out, domain.Account{
 			Source:    "actual",

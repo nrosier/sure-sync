@@ -76,6 +76,86 @@ func TestMapAccountsExcludedWithoutCurrencyDropped(t *testing.T) {
 	}
 }
 
+func TestMapAccountsOverrideWinsOverDefault(t *testing.T) {
+	e := Export{
+		Accounts:    []Account{{ID: "a1", Name: strp("Override")}},
+		Preferences: &Preferences{DefaultCurrencyCode: "EUR"},
+	}
+	got, err := MapAccounts(e, Filters{}, map[string]string{"a1": "USD"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].Currency != "USD" {
+		t.Fatalf("override should win over budget default, want USD: %+v", got)
+	}
+}
+
+func TestMapAccountsDefaultUsedWithoutOverride(t *testing.T) {
+	e := Export{
+		Accounts:    []Account{{ID: "a1", Name: strp("Default")}},
+		Preferences: &Preferences{DefaultCurrencyCode: "EUR"},
+	}
+	got, err := MapAccounts(e, Filters{}, map[string]string{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].Currency != "EUR" {
+		t.Fatalf("budget default should be used when no override, want EUR: %+v", got)
+	}
+}
+
+func TestMapAccountsNoOverrideNoPreferencesIsError(t *testing.T) {
+	const secretName = "Hidden Account"
+	const secretID = "acct-hidden-id"
+	e := Export{Accounts: []Account{
+		{ID: "a0", Name: strp("Other")},
+		{ID: secretID, Name: strp(secretName)},
+	}}
+	_, err := MapAccounts(e, Filters{}, map[string]string{"a0": "EUR"})
+	if err == nil {
+		t.Fatal("expected error when no override and no preferences, got nil")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "index 1") {
+		t.Fatalf("error should name the account index 1: %q", msg)
+	}
+	if strings.Contains(msg, secretName) || strings.Contains(msg, secretID) {
+		t.Fatalf("error must not contain account name or id: %q", msg)
+	}
+}
+
+func TestMapAccountsEmptyDefaultNoOverrideIsError(t *testing.T) {
+	e := Export{
+		Accounts:    []Account{{ID: "a1", Name: strp("Blank Default")}},
+		Preferences: &Preferences{DefaultCurrencyCode: ""},
+	}
+	_, err := MapAccounts(e, Filters{}, map[string]string{})
+	if err == nil {
+		t.Fatal("expected error when default is empty and no override, got nil")
+	}
+	if strings.Contains(err.Error(), "Blank Default") || strings.Contains(err.Error(), "a1") {
+		t.Fatalf("error must not contain account name or id: %q", err.Error())
+	}
+}
+
+func TestMapAccountsExcludedWithNoCurrencySourcesDropped(t *testing.T) {
+	e := Export{
+		Accounts: []Account{
+			{ID: "a1", Name: strp("Skip Me")},
+			{ID: "a2", Name: strp("Keep")},
+		},
+		Preferences: &Preferences{DefaultCurrencyCode: ""},
+	}
+	f := Filters{ExcludeAccounts: []string{"Skip Me"}}
+	got, err := MapAccounts(e, f, map[string]string{"a2": "EUR"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].SourceID != "a2" {
+		t.Fatalf("excluded account with no currency sources should be dropped: %+v", got)
+	}
+}
+
 func TestMapCategoriesGroupsAndParents(t *testing.T) {
 	e := Export{
 		CategoryGroups: []CategoryGroup{{ID: "g1", Name: strp("Bills")}},
