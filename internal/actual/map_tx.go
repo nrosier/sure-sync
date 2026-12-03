@@ -121,12 +121,13 @@ func MapTransactions(e Export, f Filters) (TxResult, error) {
 			dom:       lk.newTx(tx, accountID, tx.Date),
 		}
 		if derefBool(tx.IsParent) {
-			kids, err := lk.mapChildren(i, tx, accountID, f, &res.Stats)
+			kids, dropped, err := lk.mapChildren(i, tx, accountID, f, &res.Stats)
 			if err != nil {
 				return TxResult{}, err
 			}
 			en.kids = kids
 			en.dom.IsSplitParent = true
+			en.dom.ChildrenExcluded = dropped
 		}
 		entries = append(entries, en)
 	}
@@ -151,9 +152,10 @@ func MapTransactions(e Export, f Filters) (TxResult, error) {
 }
 
 // mapChildren converts the subtransactions of the split parent at index. It
-// returns the kept children and applies the sum check unless a child was
-// dropped by an exclusion.
-func (lk txLookups) mapChildren(index int, parent Transaction, accountID string, f Filters, stats *TxStats) ([]domain.Transaction, error) {
+// returns the kept children and whether any child was dropped by an exclusion.
+// The sum check is applied only when no child was dropped; a parent with a
+// dropped child is kept with ChildrenExcluded set by the caller.
+func (lk txLookups) mapChildren(index int, parent Transaction, accountID string, f Filters, stats *TxStats) ([]domain.Transaction, bool, error) {
 	var kids []domain.Transaction
 	sum := decimal.Zero
 	dropped := false
@@ -161,7 +163,7 @@ func (lk txLookups) mapChildren(index int, parent Transaction, accountID string,
 		date := parent.Date
 		if c.Date != "" {
 			if !validDate(c.Date) {
-				return nil, fmt.Errorf("transactions[%d]: subtransaction date is not a valid YYYY-MM-DD date", index)
+				return nil, false, fmt.Errorf("transactions[%d]: subtransaction date is not a valid YYYY-MM-DD date", index)
 			}
 			date = c.Date
 		}
@@ -181,9 +183,9 @@ func (lk txLookups) mapChildren(index int, parent Transaction, accountID string,
 		kids = append(kids, kid)
 	}
 	if !dropped && !sum.Equal(decimal.New(parent.Amount, -2)) {
-		return nil, fmt.Errorf("transactions[%d]: split children do not sum to parent amount", index)
+		return nil, false, fmt.Errorf("transactions[%d]: split children do not sum to parent amount", index)
 	}
-	return kids, nil
+	return kids, dropped, nil
 }
 
 // newTx builds a domain transaction from one source row. The caller sets

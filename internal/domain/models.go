@@ -88,6 +88,11 @@ type Transaction struct {
 	ParentSourceID string
 	IsSplitParent  bool
 
+	// ChildrenExcluded is true on a split parent when one or more of its
+	// children were dropped by an exclusion. The signed child sum then cannot
+	// be checked against the parent, so the sum check is skipped for it.
+	ChildrenExcluded bool
+
 	// TransferPairID is the shared id for both legs of a linked Actual
 	// transfer; empty when not a linked pair. The smaller source id is used.
 	TransferPairID string
