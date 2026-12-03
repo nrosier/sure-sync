@@ -54,6 +54,10 @@ type Transaction struct {
 	Source   string // "actual"
 	SourceID string
 
+	// AccountSourceID is the Actual account id this transaction came from.
+	// The syncer resolves it to a Sure account via account_map.
+	AccountSourceID string
+
 	AccountID string // Sure account UUID after mapping
 
 	// Amount is always non-negative; Nature carries the direction.
@@ -68,6 +72,14 @@ type Transaction struct {
 	Notes      string
 	CategoryID string
 	TagIDs     []string
+
+	// CategorySourceID is the Actual category id, empty when uncategorized.
+	// The syncer resolves it to a Sure category.
+	CategorySourceID string
+
+	// TagNames are tag names parsed from notes (#word), as written.
+	// The syncer resolves them to Sure tag ids.
+	TagNames []string
 
 	// ParentSourceID is set on split child lines to the parent's SourceID.
 	ParentSourceID string
