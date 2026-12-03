@@ -2,3 +2,6 @@
 .env
 .env.*
 !.env.example
+
+# Actual Budget API cache (ACTUAL_DATA_DIR)
+/data/actual-cache/
