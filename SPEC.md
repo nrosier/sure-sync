@@ -51,7 +51,7 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
 
 ### 4.1 Accounts
 - Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping (`account_map` in `config.yaml`) only. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4).
-- **Important:** Each account is anchored at a chosen date, and only transactions on or after that date are synced (D1). Setting the anchor balance via API is OPEN (F4; `POST /api/v1/valuations` is unread).
+- **Important:** Each account is anchored at a chosen date, and only transactions on or after that date are synced (D1). Setting the anchor balance is OPEN: `POST /api/v1/valuations` exists but has no DELETE, and its effect on opening balance is not settled (R7).
 
 ### 4.2 Categories & Tags (Actual Budget → Sure)
 - **Categories (`GET /api/v1/categories`, `POST /api/v1/categories`):**
@@ -80,14 +80,14 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
 Map Wealthfolio activities into Sure's polymorphic investment ledger:
 
 1. **`BUY` / `SELL` → `POST /api/v1/trades`:**
-   - Fields: `account_id`, `date`, `ticker` (or `manual_ticker` if asset is unlisted/custom), `qty` (positive `qty`; a sell is `type: "sell"`), `price` (`unit_price`), `currency`, `fee` (execution commission), `notes`. Verify `notes` is accepted on trades; not seen in the trade schema reviewed.
+   - Fields: `account_id`, `date`, `ticker` (or `manual_ticker` if asset is unlisted/custom), `qty` (positive `qty`; a sell is `type: "sell"`). Probed: a positive qty is accepted for sell and stored negative (R5). `price` (`unit_price`), `currency`, `fee` (execution commission), `notes`. Trade `notes` is accepted but returned null (R4); do not depend on it.
    - **Gotcha:** Do **not** send `category_id` on `POST /api/v1/trades` (Sure's trade endpoint rejects or errors on category IDs).
 2. **`DIVIDEND` / `INTEREST` → `POST /api/v1/trades`:**
    - Use `type: "dividend"` or `type: "interest"` on `POST /api/v1/trades` instead of a categorized transaction (D3). Do not send `category_id`; trade POST does not accept it, so these are not mapped to a category.
    - If a Wealthfolio dividend entry has an attached withholding tax (`fee > 0`), emit a paired expense entry for the tax portion (see item 3; a categorized expense transaction per D2) and record the gross dividend so tax drag is visible in Sure.
 3. **`TAX` (Withholding Tax / TOB) → `POST /api/v1/transactions`:**
    - Record as a cash outflow on the investment account: `nature: "expense"`, `amount: abs(tax_amount)`, `category_id` mapped to a configurable `"Investment Taxes"` category (D2), and descriptive `notes` (e.g., `"Withholding Tax - IBM"` or `"TOB - IWDA.AS"`).
-   - OPEN: needs a live check that `POST /api/v1/transactions` accepts this on an investment account.
+   - Verified (R3): `POST /api/v1/transactions` accepts this on an investment account with no `category_id`.
 4. **`FEE` (Account / Custody Fee) → `POST /api/v1/transactions`:**
    - Standalone account fees not attached to a trade go as `nature: "expense"`, `investment_activity_label: "Fee"`, `category_id` mapped to `"Investment Fees"`.
    - OPEN: `POST /api/v1/transactions` does not accept `investment_activity_label` (see F3 and item 3), so this mapping needs a decision. The native option is trade type `fee`.
@@ -99,7 +99,7 @@ Map Wealthfolio activities into Sure's polymorphic investment ledger:
 
 ## 5. Idempotency & State Management (`sync_state.db`)
 
-Sure dedupes transactions on POST via `external_id`, but PATCH/DELETE need Sure's UUID and trades have no external ID. So `sure-sync` must keep its own local SQLite state database (`STATE_DB_PATH`, default `./data/sync_state.db`) for update and delete targets and trade dedup.
+Sure dedupes transactions on POST via `external_id`, but PATCH/DELETE need Sure's UUID and trades have no external ID. So `sure-sync` must keep its own local SQLite state database (`STATE_DB_PATH`, default `./data/sync_state.db`) for update and delete targets and trade dedup. Probed (R2): a replayed `external_id` returns the original record and does not update fields.
 
 ### Schema
 ```sql

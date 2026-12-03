@@ -48,18 +48,18 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Pure-Go SQLite driver, no CGO (SPEC §2).
 - sure-sync never creates Sure accounts. Every account must be in account_map with a Sure UUID (SPEC §4.1).
 - Withholding tax is a categorized expense transaction. Dividends and interest are trade types (SPEC §4.4).
+- Actual Budget and Wealthfolio are READ-ONLY. sure-sync never writes to them (user rule).
+- Bodies are wrapped: {"transaction": {...}} and {"trade": {...}} (SPEC §4, R1).
 
 ## OPEN ITEMS
 
 Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not this repo, and is the authority for payload shapes. The items below are open. Check each item against that spec before implementing the related code:
 
-- Setting an opening/anchor balance through the API (F4; `POST /api/v1/valuations` is unread) (SPEC §4.1).
-- Whether Sure accepts transactions on investment accounts. Needs a live check (SPEC §4.4 item 3).
-- Whether an `external_id` replay updates fields (SPEC §5).
-- Whether `notes` is accepted on trades (SPEC §4.4 item 1).
-- FEE mapping (SPEC §4.4 item 4).
-- DEPOSIT/WITHDRAWAL mapping (SPEC §4.4 item 5).
-- Transfer representation: linking versus `kind: "funds_movement"` (SPEC §4.3). `kind` is read-only per the spec, so linking is the only viable option. Still open.
+- Opening/anchor balance: POST /api/v1/valuations exists but has no DELETE; its effect on opening balance is unknown (SPEC §4.1, R7).
+- Dividend trade sign: stored as -0.20 for an amount of 0.20 on the playground (SPEC §4.4 item 2, R6).
+- FEE mapping: POST /api/v1/transactions does not accept investment_activity_label (SPEC §4.4 item 4).
+- DEPOSIT/WITHDRAWAL mapping: kind is read-only; native trade types deposit and withdrawal exist (SPEC §4.4 item 5).
+- Transfer representation: linking, since kind is read-only (SPEC §4.3).
 
 ## TESTING
 
