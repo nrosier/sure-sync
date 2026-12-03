@@ -2,7 +2,8 @@
 // Writes to the path given by --out instead of stdout, because the library
 // logs to stdout. Errors carry only a stage name, never a message.
 // Calls only: init, downloadBudget, getAccounts, getCategoryGroups,
-// getCategories, getPayees, getTransactions, shutdown.
+// getCategories, getPayees, getTransactions, getPreferences, shutdown.
+// Only a fixed allowlist of preference keys is ever exported.
 // Usage: node export.mjs --out <absolute path> [--start YYYY-MM-DD]
 
 import fs from 'node:fs';
@@ -15,6 +16,15 @@ const repoRoot = path.resolve(scriptDir, '..', '..');
 const envPath = path.join(repoRoot, '.env.local');
 
 const USAGE = 'usage: node export.mjs --out <absolute path> [--start YYYY-MM-DD]';
+
+// The only preference keys written to the export.
+const PREFERENCE_KEYS = [
+  'defaultCurrencyCode',
+  'numberFormat',
+  'currencySymbolPosition',
+  'currencySpaceBetweenAmountAndSymbol',
+  'dateFormat',
+];
 
 function usageExit() {
   console.error(USAGE);
@@ -93,6 +103,20 @@ try {
   const categories = await api.getCategories();
   const payees = await api.getPayees();
 
+  // Read-only. A failure here must not fail the export, so it is isolated.
+  let preferences = null;
+  try {
+    const prefs = await api.getPreferences();
+    preferences = {};
+    for (const key of PREFERENCE_KEYS) {
+      if (prefs && Object.prototype.hasOwnProperty.call(prefs, key)) {
+        preferences[key] = prefs[key];
+      }
+    }
+  } catch {
+    preferences = null;
+  }
+
   const transactions = [];
   for (const account of accounts) {
     const rows = await api.getTransactions(account.id, start);
@@ -111,6 +135,7 @@ try {
     categoryGroups,
     categories,
     payees,
+    preferences,
     transactions,
   };
   fs.writeFileSync(outPath, JSON.stringify(payload), { mode: 0o600 });
