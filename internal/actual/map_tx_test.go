@@ -136,6 +136,63 @@ func TestMapTxSplitExcludedChildKeepsParent(t *testing.T) {
 	}
 }
 
+func TestSplitExcludedChildKeepsParent(t *testing.T) {
+	parent := mtxRow("p3", "acc-1", -10000, "2026-12-02")
+	parent.IsParent = boolp(true)
+	parent.Subtransactions = []Transaction{
+		{ID: "c3-ok", Amount: -6000, Category: strp("cat-ok")},
+		{ID: "c3-ex", Amount: -4000, Category: strp("cat-ex")},
+	}
+	res, err := MapTransactions(mtxExport(parent), Filters{ExcludeCategories: []string{"cat-ex"}})
+	if err != nil {
+		t.Fatalf("unexpected error when a child is excluded: %v", err)
+	}
+	if len(res.Transactions) != 2 {
+		t.Fatalf("got %d rows, want parent plus one kept child", len(res.Transactions))
+	}
+	got := res.Transactions[0]
+	if got.SourceID != "p3" || !got.IsSplitParent {
+		t.Fatalf("first row should be split parent p3, got %+v", got)
+	}
+	if !got.ChildrenExcluded {
+		t.Errorf("ChildrenExcluded = false, want true on parent with an excluded child")
+	}
+	kept := res.Transactions[1:]
+	if len(kept) != 1 || kept[0].SourceID != "c3-ok" {
+		t.Errorf("kept children = %d, want 1 (c3-ok)", len(kept))
+	}
+	if res.Stats.ExcludedRows != 1 {
+		t.Errorf("ExcludedRows = %d, want 1", res.Stats.ExcludedRows)
+	}
+}
+
+func TestSplitAllChildrenKeptNoFlag(t *testing.T) {
+	ok := mtxRow("p4", "acc-1", -10000, "2026-12-02")
+	ok.IsParent = boolp(true)
+	ok.Subtransactions = []Transaction{
+		{ID: "c4-a", Amount: -6000, Category: strp("cat-ok")},
+		{ID: "c4-b", Amount: -4000, Category: strp("cat-ok")},
+	}
+	res := mtxMustMap(t, mtxExport(ok), Filters{})
+	if len(res.Transactions) != 3 {
+		t.Fatalf("got %d rows, want 3", len(res.Transactions))
+	}
+	if res.Transactions[0].ChildrenExcluded {
+		t.Errorf("ChildrenExcluded = true, want false when all children are kept")
+	}
+
+	bad := mtxRow("p5", "acc-1", -10000, "2026-12-02")
+	bad.IsParent = boolp(true)
+	bad.Subtransactions = []Transaction{
+		{ID: "c5-a", Amount: -6000, Category: strp("cat-ok")},
+		{ID: "c5-b", Amount: -3000, Category: strp("cat-ok")},
+	}
+	_, err := MapTransactions(mtxExport(bad), Filters{})
+	if err == nil || !strings.Contains(err.Error(), "transactions[0]") {
+		t.Fatalf("want sum mismatch error naming transactions[0], got %v", err)
+	}
+}
+
 func TestMapTxTopLevelChildIsError(t *testing.T) {
 	child := mtxRow("kid", "acc-1", -500, "2026-12-01")
 	child.IsChild = boolp(true)
