@@ -23,21 +23,21 @@ Sure acts strictly as a read-only consolidated net-worth and reporting dashboard
 ## 3. Data Sources & Ingestion Strategy
 
 ### 3.1 Actual Budget Reader
-Actual Budget is read through the official `@actual-app/api` Node client, which downloads the budget into a local cache and reads it. The helper lives in `tools/actual-helper/` and is read-only: it calls only `init`, `downloadBudget`, `shutdown`, `getAccounts`, `getCategoryGroups`, `getCategories`, `getPayees`, and `getTransactions`, and never calls `sync` or a write function (S1, S3).
+Actual Budget is read through the official `@actual-app/api` Node client, which downloads the budget into a local cache and reads it. The helper lives in `tools/actual-helper/` and is read-only: it calls only `init`, `downloadBudget`, `shutdown`, `getAccounts`, `getCategoryGroups`, `getCategories`, `getPayees`, and `getTransactions`, and never calls `sync` or a write function (S1, S3). Dates are plain `YYYY-MM-DD`. Time-suffixed strings are rejected. The end date is optional (omitting it returns all rows). Verified against a live budget.
 - **Accounts (`getAccounts`):** `id`, `name`, `offbudget`, `closed`, `tombstone`.
 - **Categories (`getCategoryGroups` & `getCategories`):** 2-level hierarchy (`Category Group` → `Category`), filtering `tombstone = 0`.
 - **Transactions (`getTransactions`):**
-  - Filter out deleted rows (`tombstone = 1`).
-  - Handle **Split Transactions**: Identify parent rows (`is_parent = 1`) and link child rows (`parent_id = parent.id`). (to-verify: field names on the API object)
-  - Handle **Transfers**: Identify paired transfer rows via `transfer_id` / `transferred_id`. (to-verify: field names on the API object)
+  - Filter out deleted rows (`tombstone = 1`). The API returned no tombstoned rows in the test budget; the filter is kept (not exercised).
+  - Handle **Split Transactions**: Split parents are rows with `is_parent` set (verified, 25 in the test budget). Child lines are nested in the parent's `subtransactions` array and are NOT returned as top-level rows (verified: 0 top-level children). Read children from `subtransactions`, not by joining on parent_id.
+  - Handle **Transfers**: Transfers are rows with `transfer_id` set (verified: 62 rows). No `transferred_id` key exists on rows. Verified: transfers are two-way links. Each side's `transfer_id` holds the other side's id, and the two sides are in different accounts with opposite amounts and the same date (31 pairs in the test budget). Use the pair to create one Sure transfer or to mark both sides, not two independent income and expense rows (SPEC §4.3).
   - Parse `#tags` from transaction `notes`.
-  - Convert Actual's integer cents (e.g., `-7550` = `-75.50`) using `decimal.New(amount, -2)`. Verified: amounts arrive as integers (S4).
+  - Convert Actual's integer cents (e.g., `-7550` = `-75.50`) using `decimal.New(amount, -2)`. Verified: amounts arrive as integers (S4). Verified: all 1445 amounts are integers.
 
 ### 3.2 Wealthfolio Reader
-Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) using a read-only personal access token (`WF_MCP_TOKEN`). Only read tools are called. The client allowlists read tools by name, because the server also exposes write-capable tools such as `prepare_budget_change` and `create_categorization_rule` (S2, S3). Live-verified: initialize returns 200 and a session id (S4). The `app.db` direct read is dropped. The activity read is `search_activities`; its argument names are to-verify.
+Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) using a read-only personal access token (`WF_MCP_TOKEN`). Only read tools are called. The client allowlists read tools by name, because the server also exposes write-capable tools such as `prepare_budget_change` and `create_categorization_rule` (S2, S3). Live-verified: initialize returns 200 and a session id (S4). The `app.db` direct read is dropped. The activity read is `search_activities` (read-only per its `readOnlyHint` annotation). It takes camelCase optional arguments `accountId`, `activityType`, `dateFrom`, `dateTo`, `symbol`, `query`, `needsReview`, `page`, and `pageSize`. Paging is 1-based (page 1 returns rows; page 0 untested). The result is `structuredContent.activities` with `totalRowCount` and `totalPages`. Decision: the sync pages through all results (page 1 to `totalPages`, with `pageSize` set as high as the server allows; the server's maximum is to-verify).
 - **Accounts (`accounts`):** `id`, `name`, `currency`, `account_type`, `is_active`.
 - **Assets / Securities (`assets`):** `id`, `symbol`, `name`, `asset_type`, `currency` (map Yahoo-compatible symbols like `TICK.A`, `TICK.D`).
-- **Activities (`search_activities`):** Wealthfolio's search result rows use `date` and `comment`, not `activity_date` and `notes` (to-verify against a live `search_activities` call). The field names below are the database names and are mapped to the result rows.
+- **Activities (`search_activities`):** Verified field names on result rows are camelCase: `date` (ISO-8601 with offset), `activityType`, `amount`, `quantity`, `unitPrice`, `fee`, `currency`, `accountId`, `notes`, `status`. Note that the spec's `activity_date`, `unit_price`, and `account_id` map to `date`, `unitPrice`, and `accountId` on rows. `comment` is not a row key; `notes` is. The field names below are the database names and are mapped to the result rows. Withholding tax is in the `tax` field on DIVIDEND and INTEREST rows; `fee` is set on BUY and SELL rows (verified: 5 DIVIDEND and 4 INTEREST rows carry tax, 8 BUY and 1 SELL carry fee). This instance has no standalone TAX or FEE activities.
   - `BUY` / `SELL`: `id`, `account_id`, `asset_id`, `activity_date`, `quantity`, `unit_price`, `fee`, `currency`, `notes`.
   - `DIVIDEND` / `INTEREST`: `id`, `account_id`, `asset_id`, `activity_date`, `amount` (or `quantity * unit_price`), `fee`, `currency`, `notes`.
   - `TAX` (Withholding tax / Belgian TOB): `id`, `account_id`, `asset_id`, `activity_date`, `fee` / `amount`, `currency`, `notes`.
@@ -52,7 +52,7 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
 
 ### 4.1 Accounts
 - Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping (`account_map` in `config.yaml`) only. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4).
-- **Important:** Each account is anchored at a chosen date, and only transactions on or after that date are synced (D1). Setting the anchor balance is OPEN: `POST /api/v1/valuations` exists but has no DELETE, and its effect on opening balance is not settled (R7).
+- **Important:** Starting balances (D2): create one reconciliation valuation per account at the chosen start date, set to the Actual balance on that date (POST /api/v1/valuations). Sync only transactions after that date. Sure has no API to set an opening balance, and the balance equals the latest valuation plus later non-excluded transactions (verified on the playground, one account).
 
 ### 4.2 Categories & Tags (Actual Budget → Sure)
 - **Categories (`GET /api/v1/categories`, `POST /api/v1/categories`):**
@@ -74,7 +74,8 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
   - Call `/api/v1/transactions/{sure_parent_id}/split` passing the child splits (`amount`, `category_id`, `notes`).
   - Track parent and child split state so edits to any child line item trigger an update/re-split cleanly.
 - **Transfers:**
-  - When both sides of an Actual transfer (`transfer_id`) exist in synced accounts, link them as a transfer in Sure (or mark with `kind: "funds_movement"`) so Sure does not double-count internal transfers as income and expense.
+  - Investment-to-bank transfer (D3): create one deposit or withdrawal trade on the investment account with `transfer_account_id` (POST /api/v1/trades). Sure links both sides. Do not send two independent categorized transactions.
+  - Bank-to-bank transfer (D3b, OPEN): Sure has no route to link two bank accounts, because trades require an investment account (422 verified). The design is not decided.
   - If only one side is in a synced account (e.g., transfer to an external un-synced account), treat it as a standard `income` or `expense`.
 
 ### 4.4 Investments, Trades, Fees, Dividends & Taxes (Wealthfolio → Sure)
@@ -85,7 +86,8 @@ Map Wealthfolio activities into Sure's polymorphic investment ledger:
    - **Gotcha:** Do **not** send `category_id` on `POST /api/v1/trades` (Sure's trade endpoint rejects or errors on category IDs).
 2. **`DIVIDEND` / `INTEREST` → `POST /api/v1/trades`:**
    - Use `type: "dividend"` or `type: "interest"` on `POST /api/v1/trades` instead of a categorized transaction (D3). Do not send `category_id`; trade POST does not accept it, so these are not mapped to a category.
-   - If a Wealthfolio dividend entry has an attached withholding tax (`fee > 0`), emit a paired expense entry for the tax portion (see item 3; a categorized expense transaction per D2) and record the gross dividend so tax drag is visible in Sure. Verified on the playground: a positive `amount` on a `dividend` trade shows as a green inflow in the Sure UI, and the account balance rose by the same amount. The API read-back returned `amount` -0.20 for that trade, so the response sign must not be used to infer direction.
+   - Withholding tax (D1): record the tax as a categorized expense transaction in Investment Taxes on the same account. The dividend trade carries the gross amount. Whether Wealthfolio's `amount` is gross or net is to-verify.
+   - Withholding tax on a dividend or interest row is read from `tax > 0`, not `fee > 0`. Verified on the playground: a positive `amount` on a `dividend` trade shows as a green inflow in the Sure UI, and the account balance rose by the same amount. The API read-back returned `amount` -0.20 for that trade, so the response sign must not be used to infer direction.
 3. **`TAX` (Withholding Tax / TOB) → `POST /api/v1/transactions`:**
    - Record as a cash outflow on the investment account: `nature: "expense"`, `amount: abs(tax_amount)`, `category_id` mapped to a configurable `"Investment Taxes"` category (D2), and descriptive `notes` (e.g., `"Withholding Tax - TICK.D"` or `"TOB - TICK.A"`).
    - Verified (R3): `POST /api/v1/transactions` accepts this on an investment account with no `category_id`.
