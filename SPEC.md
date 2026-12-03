@@ -23,9 +23,9 @@ Sure acts strictly as a read-only consolidated net-worth and reporting dashboard
 ## 3. Data Sources & Ingestion Strategy
 
 ### 3.1 Actual Budget Reader
-Actual Budget is read through the official `@actual-app/api` Node client, which downloads the budget into a local cache and reads it. The helper lives in `tools/actual-helper/` and is read-only: it calls only `init`, `downloadBudget`, `shutdown`, `getAccounts`, `getCategoryGroups`, `getCategories`, `getPayees`, and `getTransactions`, and never calls `sync` or a write function (S1, S3). Dates are plain `YYYY-MM-DD`. Time-suffixed strings are rejected. The end date is optional (omitting it returns all rows). Verified against a live budget.
+Actual Budget is read through the official `@actual-app/api` Node client, which downloads the budget into a local cache and reads it. The helper lives in `tools/actual-helper/` and is read-only: it calls only `init`, `downloadBudget`, `shutdown`, `getAccounts`, `getCategoryGroups`, `getCategories`, `getPayees`, `getTransactions`, and `getPreferences` (read-only), and never calls `sync` or a write function (S1, S3). Dates are plain `YYYY-MM-DD`. Time-suffixed strings are rejected. The end date is optional (omitting it returns all rows). Verified against a live budget.
 - **Accounts (`getAccounts`):** `id`, `name`, `offbudget`, `closed`, `tombstone`.
-- Currency (user decision): `@actual-app/api` 26.12.0 exposes no account currency (verified on the installed package and the latest stable). The currency is set per account in config as `actual_currency`, keyed by the Actual account id. A missing entry is a config error; sure-sync never defaults to EUR. The budget's eight accounts are all EUR.
+- Currency (user decision): the budget default is read with `getPreferences()` as `defaultCurrencyCode` (verified: EUR). The per-account `actual_currency` in config is an override for an account whose currency differs from the default. A missing override uses the default. There is no hard-coded currency in code.
 - **Categories (`getCategoryGroups` & `getCategories`):** 2-level hierarchy (`Category Group` → `Category`), filtering `tombstone = 0`.
 - **Transactions (`getTransactions`):**
   - Filter out deleted rows (`tombstone = 1`). The API returned no tombstoned rows in the test budget; the filter is kept (not exercised).
