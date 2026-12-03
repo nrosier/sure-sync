@@ -12,12 +12,11 @@ No build, test, or lint commands exist yet because there is no `go.mod`. Do not 
 
 Planned commands (planned; verify once go.mod exists and update this section):
 
-- Build the binary: `CGO_ENABLED=0 go build ./cmd/sure-sync` (the `modernc.org/sqlite` driver is pure Go and the binary must be static).
+- Build the binary: `CGO_ENABLED=0 go build ./cmd/sure-sync` (the `modernc.org/sqlite` driver is pure Go and the binary must be static; no CGO, SPEC §2).
 - Run all tests: `go test ./...`
 - Run a single test: `go test -run '^TestName$' ./path/to/pkg`
 - CLI flags: `--once`, `--dry-run`, `--full-resync`, `--config`.
-- Subcommand: `sure-sync status`.
-- Subcommand: `sure-sync accounts`.
+- Subcommands: `sure-sync status`, `sure-sync accounts`.
 
 ## ARCHITECTURE
 
@@ -39,17 +38,15 @@ Planned commands (planned; verify once go.mod exists and update this section):
 
 - Use `decimal.Decimal` (`github.com/shopspring/decimal`) for all money, shares, prices, and fees. Never `float64` (SPEC §2).
 - Actual amounts are integer cents. Convert with `decimal.New(amount, -2)` (SPEC §3.1).
-- Sources are read-only: Actual through the API helper (never sync or writes), Wealthfolio through MCP with a read-only token and an allowlist of read tools (SPEC §7.3, S3).
+- Sources are read-only: Actual through the API helper (never sync or writes), Wealthfolio through MCP with a read-only token and an allowlist of read tools (SPEC §7.3, S3). Sure-sync never writes to either source (user rule).
 - Never call a Wealthfolio tool that is not on the read allowlist (SPEC §3.2).
 - Sign convention: Actual amount `< 0` maps to `expense` with `abs(amount)`; `> 0` maps to `income` (SPEC §4.3).
 - Trades must not send `category_id` (SPEC §4.4, item 1).
 - Transfers must not be double-counted as income and expense; the Sure representation is an open item (SPEC §4.3).
 - `exclude_accounts` and `exclude_categories` are honored (SPEC §7.4).
 - `--dry-run` must not mutate Sure or `sync_state.db` (SPEC §7.1).
-- Pure-Go SQLite driver, no CGO (SPEC §2).
 - Withholding tax is a categorized expense transaction. Dividends and interest are trade types (SPEC §4.4).
 - Standalone fees are trade type `fee`, not categorized transactions (SPEC §4.4 item 4).
-- Actual Budget and Wealthfolio are READ-ONLY. sure-sync never writes to them (user rule).
 - Bodies are wrapped: {"transaction": {...}} and {"trade": {...}} (SPEC §4, R1).
 - Dividend trades use a positive `amount`, which the UI shows as an inflow. Never infer direction from the API's returned `amount` (SPEC §4.4 item 2).
 - Wealthfolio DIVIDEND amount is net; the Sure dividend trade uses gross = amount + tax, and tax is a separate Investment Taxes expense (SPEC §4.4 item 2).
@@ -59,11 +56,12 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Starting balance is a reconciliation valuation at the start date; the balance is the latest valuation plus later non-excluded transactions (SPEC §4.1).
 - Investment-to-bank transfers are one deposit or withdrawal trade with transfer_account_id (SPEC §4.3).
 - Bank-to-bank transfers need both legs, each with transfer_account_id pointing at the other; a single leg records no link (SPEC §4.3).
-- Bank-to-bank transfers are one unit: delete or update both Sure legs together. Deleting one leg leaves an unlinked double-counted transaction (SPEC §4.3, §5).
+- Transfer pairs sync as one unit via sync_pairs (SPEC §5, E1). For bank-to-bank, delete or update both Sure legs together; deleting one leaves an unlinked double-counted transaction (SPEC §4.3, §5).
 - Wealthfolio DEPOSIT and WITHDRAWAL map to native deposit and withdrawal trades on the investment account (SPEC §4.4 item 5).
 - Every transaction and trade sends an explicit `currency`; sure-sync never converts and never relies on Sure's default (SPEC §4.5).
 - Accounts are never created by sure-sync; they must be mapped in account_map to an existing Sure account (SPEC §4.1, B2).
 - Actual account currency comes from config `actual_currency` per account; the library provides none, and a missing entry is an error, never EUR by default (SPEC §3.1).
+- start_date is required; starting balances come from the export, not the API (SPEC §5, E2, E3).
 
 ## OPEN ITEMS
 

@@ -59,7 +59,7 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
 
 ### 4.1 Accounts
 - Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping (`account_map` in `config.yaml`) only. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4). Accounts are never auto-created: Sure's API cannot create them (B2). Every Actual account that syncs needs a mapping in account_map to an existing Sure account. Unmapped accounts are reported and skipped.
-- **Important:** Starting balances (D2): create one reconciliation valuation per account at the chosen start date, set to the Actual balance on that date (POST /api/v1/valuations). Sync only transactions after that date. Sure has no API to set an opening balance, and the balance equals the latest valuation plus later non-excluded transactions (verified on the playground, one account).
+- **Important:** Starting balances (D2): create one reconciliation valuation per account at the chosen start date, set to the Actual balance on that date (POST /api/v1/valuations). Sync only transactions after that date. Sure has no API to set an opening balance, and the balance equals the latest valuation plus later non-excluded transactions (verified on the playground, one account). Valuations are created once and PATCHed when the start date or balance changes; they are never deleted (E5). Moving start_date earlier triggers a warning, since the old valuation remains.
 
 ### 4.2 Categories & Tags (Actual Budget → Sure)
 - **Categories (`GET /api/v1/categories`, `POST /api/v1/categories`):**
@@ -68,6 +68,7 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
   - Deduplicate by name if a matching category already exists in Sure before creating.
 - **Tags (`GET /api/v1/tags`, `POST /api/v1/tags`):**
   - Extract `#tag` tokens from Actual transaction notes, resolve existing Sure tags by case-insensitive name, or create new ones, and attach `tag_ids` to the Sure transaction.
+- Categories and tags: renames and removals are logged, not synced (E4).
 
 ### 4.3 Transactions, Splits & Transfers (Actual Budget → Sure)
 - **Sign & Nature Convention:**
@@ -150,6 +151,19 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     error_message TEXT
 );
 
+CREATE TABLE IF NOT EXISTS sync_pairs (
+    source TEXT,                       -- 'actual' | 'wealthfolio'
+    pair_id TEXT,                      -- Pair key (one bank-to-bank transfer)
+    leg_a_source_id TEXT,              -- Source ID of leg A
+    leg_b_source_id TEXT,              -- Source ID of leg B
+    sure_id_a TEXT,                    -- Sure transaction ID of leg A
+    sure_id_b TEXT,                    -- Sure transaction ID of leg B
+    payload_hash TEXT,                 -- SHA-256 of canonical normalized pair payload
+    is_deleted INTEGER DEFAULT 0,
+    last_synced_at DATETIME,
+    PRIMARY KEY (source, pair_id)
+);
+
 ```
 
 ### Sync Reconciliation Algorithm (Executed in Strict Dependency Order)
@@ -168,7 +182,7 @@ For each item:
 * **Case C — Exists in `sync_entities`, `is_deleted = 0`, hash changed:** Call `PATCH`/`PUT` on Sure API → update `payload_hash` and `last_synced_at`.
 * **Case D — Marked `tombstone = 1` or removed from source (`is_deleted = 0` locally):** Call `DELETE` on Sure API → set `is_deleted = 1` in `sync_entities`.
 
-A bank-to-bank transfer is one unit. `sync_state.db` must store the pair so that a change or deletion of either leg updates or deletes both Sure legs together (SPEC §4.3, verified one-leg deletion).
+A bank-to-bank transfer is one unit. `sync_state.db` must store the pair so that a change or deletion of either leg updates or deletes both Sure legs together (SPEC §4.3, verified one-leg deletion). A bank-to-bank transfer pair is one unit in sync_pairs: create, update, and delete both legs together (verified: one-leg deletion leaves an unlinked double-count).
 
 ---
 
@@ -217,6 +231,7 @@ sure-sync/
 6. **Testing:**
 * Unit tests for sign inversion, split transaction assembly, tag extraction, SHA-256 determinism, and Wealthfolio `BUY`/`SELL`/`DIVIDEND`/`TAX`/`FEE` mapping.
 * Integration tests using an in-memory SQLite fixture for Actual & Wealthfolio paired with an `httptest.Server` mock of Sure's `v1` API verifying full idempotency across two consecutive runs.
+7. **Start date and balances (E2, E3):** `start_date` is required (`YYYY-MM-DD`; first build: 2026-12-01). Each account's starting balance is computed from the export (signed amounts of non-tombstoned top-level parent rows dated on or before `start_date`, before exclusion filters) and cross-checked once against Actual's `getAccountBalance` (read-only). The §3.1 helper read allowlist does not change.
 
 ---
 
@@ -229,3 +244,5 @@ First build scope (B1): Actual Budget only (Milestones 1, 2, and 4, plus the CLI
 3. **Milestone 3 — Wealthfolio Reader & Sync:** Implement the Wealthfolio MCP reader (`wealthfolio/mcp_reader.go`) and mapping for `BUY`, `SELL`, `DIVIDEND`, `INTEREST`, `TAX`, `FEE`, and `DEPOSIT`/`WITHDRAWAL`.
 4. **Milestone 4 — Actual Budget Reader & Sync:** Implement the Actual reader over the Node helper (`actual/cli_reader.go` or equivalent) (categories, tags, transactions, splits, transfers) and integrate into `syncer/engine.go`.
 5. **Milestone 5 — CLI, Scheduler, Docker & Tests:** Wire up `--once`, `--dry-run`, daemon loop, `status` and `accounts` subcommands (D5), `Dockerfile`, `config.example.yaml`, and end-to-end idempotency tests.
+
+Engine (next milestone): eight tasks, T1 to T9, per the engine plan (pair table, read-only store, client gaps, start-date config, mapper, engine core, categories and valuations, transactions, splits and pairs, final review).
