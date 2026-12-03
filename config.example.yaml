@@ -1,0 +1,3 @@
+# Copy to config.yaml and set each Actual account id. Credentials stay in the environment, never in this file. Missing entries are an error, never a default.
+actual_currency:
+  "<actual-account-id>": "EUR"
