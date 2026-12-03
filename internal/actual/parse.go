@@ -56,6 +56,7 @@ func ParseExport(r io.Reader) (Export, error) {
 		Categories:     raw.Categories,
 		Payees:         raw.Payees,
 		Transactions:   txs,
+		Preferences:    raw.Preferences,
 	}, nil
 }
 

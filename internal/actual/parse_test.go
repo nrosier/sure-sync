@@ -105,3 +105,37 @@ func TestParseExportEmptyReader(t *testing.T) {
 		t.Fatal("ParseExport(empty) returned nil error")
 	}
 }
+
+func TestParsePreferencesPresent(t *testing.T) {
+	exp, err := parseFixture(t, "preferences.json")
+	if err != nil {
+		t.Fatalf("ParseExport(preferences.json) error: %v", err)
+	}
+	if exp.Preferences == nil {
+		t.Fatal("preferences: got nil, want non-nil")
+	}
+	if got := exp.Preferences.DefaultCurrencyCode; got != "EUR" {
+		t.Errorf("defaultCurrencyCode: got %q, want %q", got, "EUR")
+	}
+}
+
+func TestParsePreferencesAbsent(t *testing.T) {
+	exp, err := parseFixture(t, "valid.json")
+	if err != nil {
+		t.Fatalf("ParseExport(valid.json) error: %v", err)
+	}
+	if exp.Preferences != nil {
+		t.Errorf("preferences: got %+v, want nil", exp.Preferences)
+	}
+}
+
+func TestParsePreferencesNull(t *testing.T) {
+	in := `{"version":1,"status":"ok","exportedAt":"2026-12-01T10:00:00.000Z","accounts":[],"categoryGroups":[],"categories":[],"payees":[],"transactions":[],"preferences":null}`
+	exp, err := ParseExport(strings.NewReader(in))
+	if err != nil {
+		t.Fatalf("ParseExport(preferences null) error: %v", err)
+	}
+	if exp.Preferences != nil {
+		t.Errorf("preferences: got %+v, want nil", exp.Preferences)
+	}
+}

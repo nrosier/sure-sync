@@ -13,6 +13,17 @@ type Export struct {
 	Categories     []Category      `json:"categories"`
 	Payees         []Payee         `json:"payees"`
 	Transactions   []Transaction   `json:"transactions"`
+	Preferences    *Preferences    `json:"preferences,omitempty"`
+}
+
+// Preferences is the optional budget preferences object from getPreferences.
+// It is absent or null in exports written before it was added.
+type Preferences struct {
+	DefaultCurrencyCode                 string `json:"defaultCurrencyCode,omitempty"`
+	NumberFormat                        string `json:"numberFormat,omitempty"`
+	CurrencySymbolPosition              string `json:"currencySymbolPosition,omitempty"`
+	CurrencySpaceBetweenAmountAndSymbol bool   `json:"currencySpaceBetweenAmountAndSymbol,omitempty"`
+	DateFormat                          string `json:"dateFormat,omitempty"`
 }
 
 // Account is one Actual Budget account as returned by getAccounts.
@@ -84,6 +95,7 @@ type rawExport struct {
 	Categories     []Category       `json:"categories"`
 	Payees         []Payee          `json:"payees"`
 	Transactions   []rawTransaction `json:"transactions"`
+	Preferences    *Preferences     `json:"preferences,omitempty"`
 }
 
 // rawTransaction mirrors Transaction with the amount left as a json.Number.
