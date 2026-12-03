@@ -142,6 +142,26 @@ func runSplit(t *testing.T, fs *splitSure, st *txStore, export actual.Export, dr
 	return sum
 }
 
+// runSplitExcluding is runSplit with the given category ids excluded. A child
+// in an excluded category is dropped, which sets ChildrenExcluded on its parent.
+func runSplitExcluding(t *testing.T, fs *splitSure, st *txStore, export actual.Export, excludeCategories ...string) Summary {
+	t.Helper()
+	e := New(Deps{
+		Reader:            &fakeReader{export: export},
+		Sure:              fs,
+		Store:             st,
+		AccountMap:        map[string]string{"acc-mapped": "sure-acc"},
+		ExcludeCategories: excludeCategories,
+		StartDate:         testStart,
+	})
+	withStages(e, stage{name: "split_parents", run: syncSplitParents})
+	sum, err := e.Run(context.Background(), false)
+	if err != nil {
+		t.Fatalf("Run error = %v, want nil", err)
+	}
+	return sum
+}
+
 // firstRunHash syncs the export into a fresh store and returns the hash the
 // stage stored for the split parent id. It avoids duplicating the hash logic.
 func firstRunHash(t *testing.T, export actual.Export, id string) string {
@@ -370,6 +390,70 @@ func TestSplitDryRunWritesNothing(t *testing.T) {
 	}
 	if sum.Created != 1 || sum.Updated != 1 || sum.Deleted != 1 || sum.Errors != 0 || !sum.DryRun {
 		t.Fatalf("summary = %+v, want would-create 1, would-update 1, would-delete 1", sum)
+	}
+}
+
+// excludedKidRow is a split parent whose children are the given kids. Each
+// kid whose index is in excluded is put in the category "cat-excluded".
+func excludedKidRow(id string, cents int64, kids []splitKid, excluded map[int]bool) actual.Transaction {
+	row := splitRow(id, "acc-mapped", "2026-12-05", cents, kids...)
+	for i := range row.Subtransactions {
+		if excluded[i] {
+			row.Subtransactions[i].Category = txStr("cat-excluded")
+		}
+	}
+	return row
+}
+
+func TestSplitAllChildrenExcludedSkipped(t *testing.T) {
+	fs := newSplitSure()
+	st := &txStore{}
+	// Both children are in an excluded category, so ChildrenExcluded is set and
+	// no child is kept.
+	export := txExport(excludedKidRow("p1", -10000,
+		[]splitKid{{"k1", -6000}, {"k2", -4000}}, map[int]bool{0: true, 1: true}))
+
+	sum := runSplitExcluding(t, fs, st, export, "cat-excluded")
+
+	if got := fs.calls(); len(got) != 0 {
+		t.Fatalf("Sure calls = %v, want none", got)
+	}
+	if len(st.upserts) != 0 || len(st.marked) != 0 {
+		t.Fatalf("state writes upserts=%d marked=%d, want 0", len(st.upserts), len(st.marked))
+	}
+	// The fixture's unmapped account is counted as one skip by the engine, so the
+	// split adds exactly one more.
+	if sum.Skipped != 2 {
+		t.Fatalf("Skipped = %d, want 2 (1 unmapped account + 1 split)", sum.Skipped)
+	}
+	if sum.Errors != 0 {
+		t.Fatalf("Errors = %d, want 0 (a fully excluded split is skipped, not failed)", sum.Errors)
+	}
+}
+
+func TestSplitExcludedChildSyncs(t *testing.T) {
+	fs := newSplitSure()
+	st := &txStore{}
+	// The second child is excluded. The first child is kept, so the parent is
+	// created with that single line.
+	export := txExport(excludedKidRow("p1", -10000,
+		[]splitKid{{"k1", -6000}, {"k2", -4000}}, map[int]bool{1: true}))
+
+	sum := runSplitExcluding(t, fs, st, export, "cat-excluded")
+
+	if got, want := fs.calls(), []string{"CreateTransaction", "CreateSplit"}; !equalCalls(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+	if len(fs.splitCreates) != 1 {
+		t.Fatalf("CreateSplit calls = %d, want 1", len(fs.splitCreates))
+	}
+	lines := fs.splitCreates[0].lines
+	if len(lines) != 1 || !lines[0].Amount.Equal(decimal.New(6000, -2)) {
+		t.Fatalf("CreateSplit lines = %+v, want one line of 60.00", lines)
+	}
+	// Only the fixture's unmapped account is skipped; the split itself is not.
+	if sum.Created != 1 || sum.Errors != 0 || sum.Skipped != 1 {
+		t.Fatalf("summary = %+v, want created 1, no errors, skipped 1 (unmapped account only)", sum)
 	}
 }
 
