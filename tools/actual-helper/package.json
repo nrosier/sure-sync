@@ -1,0 +1,12 @@
+{
+  "name": "sure-sync-actual-helper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "@actual-app/api": "^26.12.0"
+  }
+}
