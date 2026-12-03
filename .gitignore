@@ -8,3 +8,6 @@
 
 # Node dependencies for tools/actual-helper
 node_modules/
+
+# Local sync state and caches (never commit sync_state.db)
+/data/
