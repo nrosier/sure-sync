@@ -219,3 +219,120 @@ func TestOpenReadOnlyDoesNotCreateSyncPairs(t *testing.T) {
 		t.Error("OpenReadOnly created sync_pairs; want no DDL")
 	}
 }
+
+func TestPairAccountsRoundTrip(t *testing.T) {
+	s := openTempStore(t)
+	want := samplePair(time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC))
+	want.AccountA = "acct-a"
+	want.AccountB = "acct-b"
+	if err := s.UpsertPair(want); err != nil {
+		t.Fatalf("UpsertPair: %v", err)
+	}
+
+	got, found, err := s.GetPair("actual", "pair-1")
+	if err != nil || !found {
+		t.Fatalf("GetPair: found=%v err=%v", found, err)
+	}
+	if got.AccountA != "acct-a" || got.AccountB != "acct-b" {
+		t.Errorf("accounts = (%q, %q), want (acct-a, acct-b)", got.AccountA, got.AccountB)
+	}
+
+	listed, err := s.ListPairs("actual", false)
+	if err != nil {
+		t.Fatalf("ListPairs: %v", err)
+	}
+	if len(listed) != 1 || listed[0].AccountA != "acct-a" || listed[0].AccountB != "acct-b" {
+		t.Errorf("ListPairs accounts = %+v, want acct-a/acct-b", listed)
+	}
+}
+
+func TestPairMigrationAddsAccountColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE sync_pairs (
+	    source TEXT NOT NULL,
+	    pair_id TEXT NOT NULL,
+	    leg_a_source_id TEXT NOT NULL,
+	    leg_b_source_id TEXT NOT NULL,
+	    sure_id_a TEXT NOT NULL,
+	    sure_id_b TEXT NOT NULL,
+	    payload_hash TEXT NOT NULL,
+	    is_deleted INTEGER NOT NULL DEFAULT 0,
+	    last_synced_at DATETIME NOT NULL,
+	    PRIMARY KEY (source, pair_id)
+	)`); err != nil {
+		t.Fatalf("create old sync_pairs: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO sync_pairs
+	    (source, pair_id, leg_a_source_id, leg_b_source_id, sure_id_a, sure_id_b,
+	     payload_hash, is_deleted, last_synced_at)
+	    VALUES ('actual', 'pair-1', 'tx-a', 'tx-b', 'sure-a', 'sure-b', 'hash-1', 0, '2026-12-03T10:00:00Z')`); err != nil {
+		t.Fatalf("insert old pair: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	cols := map[string]bool{}
+	rows, err := s.db.Query(`PRAGMA table_info(sync_pairs)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info: %v", err)
+	}
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			colType string
+			notNull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info: %v", err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close rows: %v", err)
+	}
+	for _, want := range []string{"account_a", "account_b"} {
+		if !cols[want] {
+			t.Errorf("sync_pairs missing column %s after migration", want)
+		}
+	}
+
+	got, found, err := s.GetPair("actual", "pair-1")
+	if err != nil || !found {
+		t.Fatalf("GetPair on migrated row: found=%v err=%v", found, err)
+	}
+	if got.SureIDB != "sure-b" || got.AccountA != "" || got.AccountB != "" {
+		t.Errorf("migrated pair = %+v, want sure-b with empty accounts", got)
+	}
+}
+
+func TestPairMigrationIsIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sync_state.db")
+	first, err := Open(path)
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	second, err := Open(path)
+	if err != nil {
+		t.Fatalf("second Open: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

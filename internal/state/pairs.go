@@ -16,6 +16,8 @@ type Pair struct {
 	LegBSourceID string
 	SureIDA      string
 	SureIDB      string
+	AccountA     string // Sure account ID of leg A
+	AccountB     string // Sure account ID of leg B
 	PayloadHash  string
 	IsDeleted    bool
 	LastSyncedAt time.Time
@@ -31,12 +33,12 @@ func (s *Store) GetPair(source, pairID string) (Pair, bool, error) {
 	)
 	err := s.db.QueryRow(
 		`SELECT source, pair_id, leg_a_source_id, leg_b_source_id, sure_id_a, sure_id_b,
-		        payload_hash, is_deleted, last_synced_at
+		        account_a, account_b, payload_hash, is_deleted, last_synced_at
 		   FROM sync_pairs
 		  WHERE source = ? AND pair_id = ?`,
 		source, pairID,
 	).Scan(&p.Source, &p.PairID, &p.LegASourceID, &p.LegBSourceID, &p.SureIDA, &p.SureIDB,
-		&p.PayloadHash, &deleted, &syncedAt)
+		&p.AccountA, &p.AccountB, &p.PayloadHash, &deleted, &syncedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Pair{}, false, nil
 	}
@@ -61,18 +63,20 @@ func (s *Store) UpsertPair(p Pair) error {
 	_, err := s.db.Exec(
 		`INSERT INTO sync_pairs
 		     (source, pair_id, leg_a_source_id, leg_b_source_id, sure_id_a, sure_id_b,
-		      payload_hash, is_deleted, last_synced_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		      account_a, account_b, payload_hash, is_deleted, last_synced_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (source, pair_id) DO UPDATE SET
 		     leg_a_source_id = excluded.leg_a_source_id,
 		     leg_b_source_id = excluded.leg_b_source_id,
 		     sure_id_a = excluded.sure_id_a,
 		     sure_id_b = excluded.sure_id_b,
+		     account_a = excluded.account_a,
+		     account_b = excluded.account_b,
 		     payload_hash = excluded.payload_hash,
 		     is_deleted = excluded.is_deleted,
 		     last_synced_at = excluded.last_synced_at`,
 		p.Source, p.PairID, p.LegASourceID, p.LegBSourceID, p.SureIDA, p.SureIDB,
-		p.PayloadHash, deleted, formatTime(p.LastSyncedAt),
+		p.AccountA, p.AccountB, p.PayloadHash, deleted, formatTime(p.LastSyncedAt),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert pair: %w", err)
@@ -104,7 +108,7 @@ func (s *Store) MarkPairDeleted(source, pairID string) error {
 // is_deleted = 1 are omitted unless includeDeleted is true.
 func (s *Store) ListPairs(source string, includeDeleted bool) ([]Pair, error) {
 	query := `SELECT source, pair_id, leg_a_source_id, leg_b_source_id, sure_id_a, sure_id_b,
-	                 payload_hash, is_deleted, last_synced_at
+	                 account_a, account_b, payload_hash, is_deleted, last_synced_at
 	            FROM sync_pairs
 	           WHERE source = ?`
 	if !includeDeleted {
@@ -124,7 +128,7 @@ func (s *Store) ListPairs(source string, includeDeleted bool) ([]Pair, error) {
 			syncedAt string
 		)
 		if err := rows.Scan(&p.Source, &p.PairID, &p.LegASourceID, &p.LegBSourceID, &p.SureIDA, &p.SureIDB,
-			&p.PayloadHash, &deleted, &syncedAt); err != nil {
+			&p.AccountA, &p.AccountB, &p.PayloadHash, &deleted, &syncedAt); err != nil {
 			return nil, fmt.Errorf("list pairs: %w", err)
 		}
 		t, err := time.Parse(time.RFC3339, syncedAt)
