@@ -1,0 +1,145 @@
+package syncer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/shopspring/decimal"
+
+	"sure-sync/internal/actual"
+	"sure-sync/internal/state"
+	"sure-sync/internal/sure"
+)
+
+// entityValuation is the sync_entities entity type for starting-balance
+// valuations. The source id is the Actual account id.
+const entityValuation = "valuation"
+
+// isoDate is the only accepted date layout (YYYY-MM-DD).
+const isoDate = "2006-01-02"
+
+// syncValuations creates or updates one starting-balance valuation per mapped
+// account at the start date (SPEC §4.1, E5). Valuations are never deleted.
+func syncValuations(ctx context.Context, rs *runState) error {
+	for _, a := range rs.accounts {
+		if rs.accountSkipped(a.SourceID) {
+			continue
+		}
+		if _, ok := rs.resolver.Accounts[a.SourceID]; !ok {
+			continue
+		}
+		if err := syncOneValuation(ctx, rs, a.SourceID); err != nil {
+			logItemError(entityValuation)
+			rs.itemError()
+		}
+	}
+	return nil
+}
+
+// syncOneValuation creates the valuation when none is stored. It PATCHes the
+// stored valuation when the payload hash differs (start date or balance
+// changed). An unchanged payload makes no call.
+func syncOneValuation(ctx context.Context, rs *runState, actualAccountID string) error {
+	amount, err := StartingBalance(rs.export, actualAccountID, rs.deps.StartDate)
+	if err != nil {
+		return err
+	}
+	req, err := sure.MapValuation(actualAccountID, amount, rs.deps.StartDate, rs.resolver)
+	if err != nil {
+		return err
+	}
+	hash, err := sure.Hash(req)
+	if err != nil {
+		return err
+	}
+	stored, found, err := rs.deps.Store.GetEntity(sourceActual, entityValuation, actualAccountID)
+	if err != nil {
+		return err
+	}
+	if found && stored.PayloadHash == hash {
+		return nil
+	}
+
+	if !rs.writeOK() {
+		if found {
+			rs.sum.Updated++
+		} else {
+			rs.sum.Created++
+		}
+		return nil
+	}
+
+	var sureID string
+	if found {
+		// The stored row keeps no date, so an earlier start date cannot be
+		// compared here. Every change is logged before the PATCH.
+		slog.Warn("starting valuation changed: updating in place", "entity", entityValuation)
+		if _, err := rs.deps.Sure.UpdateValuation(ctx, stored.SureID, req); err != nil {
+			return err
+		}
+		sureID = stored.SureID
+		rs.sum.Updated++
+	} else {
+		created, err := rs.deps.Sure.CreateValuation(ctx, req)
+		if err != nil {
+			return err
+		}
+		if created == nil || created.ID == "" {
+			return errors.New("sure returned a valuation without an id")
+		}
+		sureID = created.ID
+		rs.sum.Created++
+	}
+	return rs.deps.Store.UpsertEntity(state.Entity{
+		Source:       sourceActual,
+		EntityType:   entityValuation,
+		SourceID:     actualAccountID,
+		SureID:       sureID,
+		PayloadHash:  hash,
+		LastSyncedAt: time.Now().UTC(),
+	})
+}
+
+// StartingBalance returns the Actual balance of one account on startDate. It
+// sums the signed amounts of top-level parent rows (split children live inside
+// subtransactions and are not summed) dated on or before startDate. Tombstoned
+// rows are skipped. The sum is over the raw export, before any exclusion
+// filter, so exclusions do not change it.
+func StartingBalance(e actual.Export, actualAccountID string, startDate string) (decimal.Decimal, error) {
+	if _, err := time.Parse(isoDate, startDate); err != nil {
+		return decimal.Zero, errors.New("start date is not YYYY-MM-DD")
+	}
+	var cents int64
+	for i, tx := range e.Transactions {
+		if boolVal(tx.Tombstone) || boolVal(tx.IsChild) {
+			continue
+		}
+		if strVal(tx.AccountID) != actualAccountID {
+			continue
+		}
+		if _, err := time.Parse(isoDate, tx.Date); err != nil {
+			return decimal.Zero, fmt.Errorf("transactions[%d]: date is not a valid YYYY-MM-DD date", i)
+		}
+		if tx.Date > startDate {
+			continue
+		}
+		cents += tx.Amount
+	}
+	return decimal.New(cents, -2), nil
+}
+
+// strVal dereferences an optional string; nil yields "".
+func strVal(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// boolVal dereferences an optional bool; nil yields false.
+func boolVal(b *bool) bool {
+	return b != nil && *b
+}

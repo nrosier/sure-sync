@@ -95,10 +95,9 @@ func New(deps Deps) *Engine {
 // later tasks; until then each stage is a no-op.
 func defaultStages() []stage {
 	return []stage{
-		// engine-T6 fills categories, tags, and valuations.
-		{name: "categories", run: noopStage},
-		{name: "tags", run: noopStage},
-		{name: "valuations", run: noopStage},
+		{name: "categories", run: syncCategories},
+		{name: "tags", run: syncTags},
+		{name: "valuations", run: syncValuations},
 		// engine-T7 fills standard transactions and deletions.
 		{name: "transactions", run: noopStage},
 		// engine-T8 fills split parents and transfer pairs.
