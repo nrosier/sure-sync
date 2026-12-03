@@ -84,7 +84,7 @@ Map Wealthfolio activities into Sure's polymorphic investment ledger:
    - **Gotcha:** Do **not** send `category_id` on `POST /api/v1/trades` (Sure's trade endpoint rejects or errors on category IDs).
 2. **`DIVIDEND` / `INTEREST` → `POST /api/v1/trades`:**
    - Use `type: "dividend"` or `type: "interest"` on `POST /api/v1/trades` instead of a categorized transaction (D3). Do not send `category_id`; trade POST does not accept it, so these are not mapped to a category.
-   - If a Wealthfolio dividend entry has an attached withholding tax (`fee > 0`), emit a paired expense entry for the tax portion (see item 3; a categorized expense transaction per D2) and record the gross dividend so tax drag is visible in Sure.
+   - If a Wealthfolio dividend entry has an attached withholding tax (`fee > 0`), emit a paired expense entry for the tax portion (see item 3; a categorized expense transaction per D2) and record the gross dividend so tax drag is visible in Sure. Verified on the playground: a positive `amount` on a `dividend` trade shows as a green inflow in the Sure UI, and the account balance rose by the same amount. The API read-back returned `amount` -0.20 for that trade, so the response sign must not be used to infer direction.
 3. **`TAX` (Withholding Tax / TOB) → `POST /api/v1/transactions`:**
    - Record as a cash outflow on the investment account: `nature: "expense"`, `amount: abs(tax_amount)`, `category_id` mapped to a configurable `"Investment Taxes"` category (D2), and descriptive `notes` (e.g., `"Withholding Tax - IBM"` or `"TOB - IWDA.AS"`).
    - Verified (R3): `POST /api/v1/transactions` accepts this on an investment account with no `category_id`.
