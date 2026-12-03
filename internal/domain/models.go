@@ -81,11 +81,13 @@ type Transaction struct {
 	// The syncer resolves them to Sure tag ids.
 	TagNames []string
 
-	// ParentSourceID is set on split child lines to the parent's SourceID.
+	// ParentSourceID is the Source (Actual) id of the split parent, set on
+	// split children only.
 	ParentSourceID string
 	IsSplitParent  bool
 
-	// TransferPairID links both legs of a bank-to-bank transfer.
+	// TransferPairID is the shared id for both legs of a linked Actual
+	// transfer; empty when not a linked pair. The smaller source id is used.
 	TransferPairID string
 }
 
