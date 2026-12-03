@@ -77,7 +77,7 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
   - Track parent and child split state so edits to any child line item trigger an update/re-split cleanly.
 - **Transfers:**
   - Investment-to-bank transfer (D3): create one deposit or withdrawal trade on the investment account with `transfer_account_id` (POST /api/v1/trades). Sure links both sides. Do not send two independent categorized transactions. A single transaction with `transfer_account_id` on POST /api/v1/transactions records no link. A linked pair (both legs, each pointing at the other) does (verified). `transfer_account_id` on POST /api/v1/transactions must be used on BOTH legs of a bank-to-bank pair, and never on a single leg.
-  - Bank-to-bank transfer (verified): create BOTH legs as transactions, each with `transfer_account_id` set to the other account (outflow with nature `expense`, inflow with nature `income`). Sure links them into one transfer (GET /api/v1/transfers). A single leg records no link. Deleting one leg alone is untested. The transfer status observed was `pending`; whether it reaches `confirmed` is untested.
+  - Bank-to-bank transfer (verified): create BOTH legs as transactions, each with `transfer_account_id` set to the other account (outflow with nature `expense`, inflow with nature `income`). Sure links them into one transfer (GET /api/v1/transfers). A single leg records no link. Deleting only one leg removes the transfer record and leaves the other leg as an unlinked standard transaction, which double-counts (verified). The sync must therefore delete and update the two legs as one unit, keyed by the pair in sync_state.db. The transfer status observed was `pending`; it stayed `pending` for at least 37 seconds, and whether it reaches `confirmed` is still untested after 37 seconds.
   - If only one side is in a synced account (e.g., transfer to an external un-synced account), treat it as a standard `income` or `expense`.
 
 ### 4.4 Investments, Trades, Fees, Dividends & Taxes (Wealthfolio → Sure)
@@ -146,6 +146,8 @@ For each item:
 * **Case B — Exists in `sync_entities`, `is_deleted = 0`, hash unchanged:** Skip (no API call).
 * **Case C — Exists in `sync_entities`, `is_deleted = 0`, hash changed:** Call `PATCH`/`PUT` on Sure API → update `payload_hash` and `last_synced_at`.
 * **Case D — Marked `tombstone = 1` or removed from source (`is_deleted = 0` locally):** Call `DELETE` on Sure API → set `is_deleted = 1` in `sync_entities`.
+
+A bank-to-bank transfer is one unit. `sync_state.db` must store the pair so that a change or deletion of either leg updates or deletes both Sure legs together (SPEC §4.3, verified one-leg deletion).
 
 ---
 
