@@ -51,13 +51,14 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Standalone fees are trade type `fee`, not categorized transactions (SPEC §4.4 item 4).
 - Actual Budget and Wealthfolio are READ-ONLY. sure-sync never writes to them (user rule).
 - Bodies are wrapped: {"transaction": {...}} and {"trade": {...}} (SPEC §4, R1).
+- Dividend trades use a positive `amount`, which the UI shows as an inflow. Never infer direction from the API's returned `amount` (SPEC §4.4 item 2).
 
 ## OPEN ITEMS
 
 Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not this repo, and is the authority for payload shapes. The items below are open. Check each item against that spec before implementing the related code:
 
 - Opening/anchor balance: POST /api/v1/valuations exists but has no DELETE; its effect on opening balance is unknown (SPEC §4.1, R7).
-- Dividend trade sign: stored as -0.20 for an amount of 0.20 on the playground (SPEC §4.4 item 2, R6).- DEPOSIT/WITHDRAWAL mapping: kind is read-only; native trade types deposit and withdrawal exist (SPEC §4.4 item 5).
+- DEPOSIT/WITHDRAWAL mapping: kind is read-only; native trade types deposit and withdrawal exist (SPEC §4.4 item 5).
 - Transfer representation: linking, since kind is read-only (SPEC §4.3).
 
 ## TESTING
