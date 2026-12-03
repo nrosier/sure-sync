@@ -1,0 +1,102 @@
+// Package domain holds the canonical, source-agnostic models that readers
+// produce and the mapper converts into Sure API payloads. The types are plain
+// data: no methods here perform I/O.
+package domain
+
+import (
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+// Nature is the direction of a standard transaction in Sure.
+type Nature string
+
+const (
+	NatureIncome  Nature = "income"
+	NatureExpense Nature = "expense"
+)
+
+// TradeType is the kind of investment ledger entry in Sure.
+type TradeType string
+
+const (
+	TradeBuy        TradeType = "buy"
+	TradeSell       TradeType = "sell"
+	TradeDividend   TradeType = "dividend"
+	TradeInterest   TradeType = "interest"
+	TradeFee        TradeType = "fee"
+	TradeDeposit    TradeType = "deposit"
+	TradeWithdrawal TradeType = "withdrawal"
+)
+
+// Account is a source account (Actual Budget or Wealthfolio).
+type Account struct {
+	Source    string // "actual" | "wealthfolio"
+	SourceID  string
+	Name      string
+	Currency  string // ISO 4217 code, for example "EUR"
+	Closed    bool
+	OffBudget bool
+}
+
+// Category is a source category or category group.
+type Category struct {
+	Source   string
+	SourceID string
+	Name     string
+	// ParentSourceID is empty for top-level groups.
+	ParentSourceID string
+}
+
+// Transaction is a standard cash transaction (bank or budget account).
+type Transaction struct {
+	Source   string // "actual"
+	SourceID string
+
+	AccountID string // Sure account UUID after mapping
+
+	// Amount is always non-negative; Nature carries the direction.
+	Amount   decimal.Decimal
+	Nature   Nature
+	Currency string
+
+	// Date is a plain calendar date, YYYY-MM-DD in the source's calendar.
+	Date string
+
+	Name       string
+	Notes      string
+	CategoryID string
+	TagIDs     []string
+
+	// ParentSourceID is set on split child lines to the parent's SourceID.
+	ParentSourceID string
+	IsSplitParent  bool
+
+	// TransferPairID links both legs of a bank-to-bank transfer.
+	TransferPairID string
+}
+
+// Trade is an investment ledger entry (buy, sell, dividend, interest, fee,
+// deposit, withdrawal).
+type Trade struct {
+	Source   string // "wealthfolio"
+	SourceID string
+
+	Type      TradeType
+	AccountID string // Sure account UUID after mapping
+
+	Qty   decimal.Decimal
+	Price decimal.Decimal
+	Fee   decimal.Decimal
+
+	Currency string
+	Date     time.Time
+
+	// Ticker is set for listed securities; ManualTicker for unlisted ones.
+	Ticker       string
+	ManualTicker string
+
+	// TransferAccountID is set for investment-to-bank transfers.
+	TransferAccountID string
+}
