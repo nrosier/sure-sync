@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"sure-sync/internal/domain"
@@ -14,6 +15,14 @@ import (
 // The source id is the Actual parent id and the stored Sure id is the Sure
 // parent id.
 const entitySplit = "split"
+
+// noKeptChildrenMsg is the exact error text sure.MapSplit returns when every
+// child of a split parent was excluded. Such a parent is skipped, not failed.
+const noKeptChildrenMsg = "split has no kept children"
+
+// errSplitSkipped marks a split parent skipped because all its children were
+// excluded. It is never an item error.
+var errSplitSkipped = errors.New("split skipped: no kept children")
 
 // splitHashPayload is the structure hashed for a split parent. It covers the
 // mapped parent request and every child line, so a change to any child changes
@@ -40,6 +49,7 @@ func syncSplitParents(ctx context.Context, rs *runState) error {
 	currencies := accountCurrencies(rs.accounts)
 	parents, present := collectSplitParents(rs.transactions)
 
+	noKids := 0
 	for _, sp := range parents {
 		if !afterStartDate(sp.parent.Date, rs.deps.StartDate) {
 			continue
@@ -47,10 +57,18 @@ func syncSplitParents(ctx context.Context, rs *runState) error {
 		if rs.accountSkipped(sp.parent.AccountSourceID) {
 			continue
 		}
-		if err := syncOneSplit(ctx, rs, sp, currencies); err != nil {
+		err := syncOneSplit(ctx, rs, sp, currencies)
+		switch {
+		case errors.Is(err, errSplitSkipped):
+			rs.sum.Skipped++
+			noKids++
+		case err != nil:
 			logItemError(entitySplit)
 			rs.itemError()
 		}
+	}
+	if noKids > 0 {
+		slog.Info("split parents skipped: all children excluded", "count", noKids)
 	}
 
 	syncDeletedSplits(ctx, rs, present)
@@ -92,6 +110,9 @@ func syncOneSplit(ctx context.Context, rs *runState, sp splitParent, currencies 
 	}
 	req, lines, err := sure.MapSplit(parent, sp.children, rs.resolver)
 	if err != nil {
+		if err.Error() == noKeptChildrenMsg {
+			return errSplitSkipped
+		}
 		return err
 	}
 	hash, err := sure.Hash(splitHashPayload{Parent: req, Lines: lines})
