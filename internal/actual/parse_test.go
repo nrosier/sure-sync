@@ -129,6 +129,37 @@ func TestParsePreferencesAbsent(t *testing.T) {
 	}
 }
 
+func TestParsePreferencesStringBool(t *testing.T) {
+	exp, err := parseFixture(t, "preferences_live_shape.json")
+	if err != nil {
+		t.Fatalf("ParseExport(preferences_live_shape.json) error: %v", err)
+	}
+	if exp.Preferences == nil {
+		t.Fatal("preferences: got nil, want non-nil")
+	}
+	if got := exp.Preferences.DefaultCurrencyCode; got != "EUR" {
+		t.Errorf("defaultCurrencyCode: got %q, want %q", got, "EUR")
+	}
+	if !exp.Preferences.CurrencySpaceBetweenAmountAndSymbol {
+		t.Error("currencySpaceBetweenAmountAndSymbol: got false, want true")
+	}
+}
+
+func TestParsePreferencesRejectsOtherValue(t *testing.T) {
+	in := `{"version":1,"status":"ok","exportedAt":"2026-12-01T10:00:00.000Z","accounts":[],"categoryGroups":[],"categories":[],"payees":[],"transactions":[],"preferences":{"defaultCurrencyCode":"EUR","currencySpaceBetweenAmountAndSymbol":"maybe"}}`
+	_, err := ParseExport(strings.NewReader(in))
+	if err == nil {
+		t.Fatal("ParseExport(spacing \"maybe\") returned nil error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "currencySpaceBetweenAmountAndSymbol") {
+		t.Errorf("error %q does not name the field", msg)
+	}
+	if strings.Contains(msg, "maybe") {
+		t.Errorf("error %q leaks the rejected value", msg)
+	}
+}
+
 func TestParsePreferencesNull(t *testing.T) {
 	in := `{"version":1,"status":"ok","exportedAt":"2026-12-01T10:00:00.000Z","accounts":[],"categoryGroups":[],"categories":[],"payees":[],"transactions":[],"preferences":null}`
 	exp, err := ParseExport(strings.NewReader(in))
