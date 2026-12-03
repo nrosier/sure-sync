@@ -398,7 +398,7 @@ func TestUpdateAndDeleteTransactionPaths(t *testing.T) {
 
 func TestCreateSplitPostsSplitEnvelope(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		okJSON(w, 200, `[{"id":"c1","amount":"5.00"},{"id":"c2","amount":"7.34"}]`)
+		okJSON(w, 200, `{"transaction_id":"parent-1","amount":"12.34","amount_decimal":"12.34","amount_cents":1234,"currency":"EUR","children":[{"id":"c1","amount":"5.00"},{"id":"c2","amount":"7.34"}]}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
 	lines := []SplitLine{
@@ -456,8 +456,8 @@ func TestCreateTradeEnvelopeHasNoCategoryOrNotes(t *testing.T) {
 	if _, present := trade["notes"]; present {
 		t.Error("trade body contains notes")
 	}
-	if trade["qty"] != "3" {
-		t.Errorf("qty = %#v, want string \"3\"", trade["qty"])
+	if trade["qty"] != "3.00" {
+		t.Errorf("qty = %#v, want string \"3.00\"", trade["qty"])
 	}
 }
 
@@ -484,6 +484,165 @@ func TestCreateValuationEnvelope(t *testing.T) {
 	assertDecimalString(t, val["amount"], "100.00")
 	if body["upsert"] != true {
 		t.Errorf("top-level upsert = %#v, want true", body["upsert"])
+	}
+}
+
+// wireString returns the JSON string at key in obj, or fails the test.
+func wireString(t *testing.T, obj map[string]any, key string) string {
+	t.Helper()
+	v, ok := obj[key]
+	if !ok {
+		t.Fatalf("key %q missing from %v", key, obj)
+	}
+	s, ok := v.(string)
+	if !ok {
+		t.Fatalf("key %q = %#v, want a JSON string", key, v)
+	}
+	return s
+}
+
+func TestTransactionAmountFixedTwoDecimals(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 201, `{"id":"tx-1"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	req := sampleTxRequest()
+	req.Amount = decimal.NewFromInt(5)
+	if _, err := c.CreateTransaction(context.Background(), req); err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+	tx := decodeBody(t, f.last().Body)["transaction"].(map[string]any)
+	if got := wireString(t, tx, "amount"); got != "5.00" {
+		t.Errorf("amount = %q, want \"5.00\"", got)
+	}
+}
+
+func TestTradeMoneyAndQtyFixedDecimals(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 201, `{"id":"trade-1"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	_, err := c.CreateTrade(context.Background(), TradeRequest{
+		AccountID: "acc-1",
+		Date:      "2026-12-03",
+		Type:      TradeBuy,
+		Qty:       decimal.NewFromInt(2),
+		Price:     decimal.RequireFromString("10.5"),
+		Amount:    decimal.RequireFromString("21"),
+		Fee:       decimal.Zero,
+		Currency:  "USD",
+		Ticker:    "IBM",
+	})
+	if err != nil {
+		t.Fatalf("CreateTrade: %v", err)
+	}
+	trade := decodeBody(t, f.last().Body)["trade"].(map[string]any)
+	if got := wireString(t, trade, "qty"); got != "2.00" {
+		t.Errorf("qty = %q, want \"2.00\"", got)
+	}
+	if got := wireString(t, trade, "price"); got != "10.50" {
+		t.Errorf("price = %q, want \"10.50\"", got)
+	}
+	if got := wireString(t, trade, "fee"); got != "0.00" {
+		t.Errorf("fee = %q, want \"0.00\"", got)
+	}
+}
+
+func TestTradeQtyKeepsNeededDecimals(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 201, `{"id":"trade-1"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	_, err := c.CreateTrade(context.Background(), TradeRequest{
+		AccountID: "acc-1",
+		Date:      "2026-12-03",
+		Type:      TradeBuy,
+		Qty:       decimal.RequireFromString("0.123"),
+		Price:     decimal.RequireFromString("10"),
+		Amount:    decimal.RequireFromString("1.23"),
+		Fee:       decimal.Zero,
+		Currency:  "USD",
+		Ticker:    "IBM",
+	})
+	if err != nil {
+		t.Fatalf("CreateTrade: %v", err)
+	}
+	trade := decodeBody(t, f.last().Body)["trade"].(map[string]any)
+	if got := wireString(t, trade, "qty"); got != "0.123" {
+		t.Errorf("qty = %q, want \"0.123\"", got)
+	}
+}
+
+func TestValuationAmountFixedTwoDecimals(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 201, `{"id":"val-1"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	_, err := c.CreateValuation(context.Background(), ValuationRequest{
+		AccountID: "acc-1",
+		Amount:    decimal.NewFromInt(1000),
+		Date:      "2026-01-01",
+	})
+	if err != nil {
+		t.Fatalf("CreateValuation: %v", err)
+	}
+	val := decodeBody(t, f.last().Body)["valuation"].(map[string]any)
+	if got := wireString(t, val, "amount"); got != "1000.00" {
+		t.Errorf("amount = %q, want \"1000.00\"", got)
+	}
+}
+
+func TestSplitChildAmountFixedTwoDecimals(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{"transaction_id":"parent-1","children":[{"id":"c1","amount":"30.00"}]}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	lines := []SplitLine{{Amount: decimal.NewFromInt(30), Name: "Rent"}}
+	if _, err := c.CreateSplit(context.Background(), "parent-1", lines); err != nil {
+		t.Fatalf("CreateSplit: %v", err)
+	}
+	split := decodeBody(t, f.last().Body)["split"].(map[string]any)
+	first := split["splits"].([]any)[0].(map[string]any)
+	if got := wireString(t, first, "amount"); got != "30.00" {
+		t.Errorf("split child amount = %q, want \"30.00\"", got)
+	}
+}
+
+func TestCreateSplitReturnsChildren(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{"transaction_id":"parent-1","amount":"12.34","amount_decimal":"12.34","amount_cents":1234,"currency":"EUR","children":[{"id":"c1","amount":"5.00"},{"id":"c2","amount":"7.34"}]}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	got, err := c.CreateSplit(context.Background(), "parent-1", []SplitLine{{Amount: decimal.NewFromInt(5)}})
+	if err != nil {
+		t.Fatalf("CreateSplit: %v", err)
+	}
+	if len(got) != 2 || got[0].ID != "c1" || got[1].ID != "c2" {
+		t.Fatalf("children = %+v, want c1 and c2", got)
+	}
+}
+
+func TestTagsIsBareArray(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `[{"id":"t1","name":"Food"},{"id":"t2","name":"Travel"}]`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	tags, err := c.Tags(context.Background())
+	if err != nil {
+		t.Fatalf("Tags: %v", err)
+	}
+	if len(tags) != 2 || tags[0].ID != "t1" || tags[1].Name != "Travel" {
+		t.Fatalf("tags = %+v, want t1 and t2", tags)
+	}
+	if f.count() != 1 {
+		t.Errorf("requests = %d, want 1 (bare array has no pagination)", f.count())
 	}
 }
 

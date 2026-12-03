@@ -2,16 +2,22 @@
 // request and response DTOs.
 //
 // Conventions:
-//   - Money (amount, qty, price, fee) is decimal.Decimal. It marshals as a JSON
-//     string such as "12.34", never as a float.
+//   - Money (amount, price, fee) is decimal.Decimal in these DTOs. On the wire it
+//     is sent as a JSON string with exactly two decimal places ("5.00") through
+//     MoneyString. Qty uses QtyString, which keeps the places it needs.
 //   - Dates are plain YYYY-MM-DD strings.
 //   - Request bodies are wrapped by resource name ({"transaction": {...}}).
 //     The wrappers are verified on the Sure playground (2026-12-03).
-//   - Response shapes beyond the fields listed here are not verified. Fields
-//     marked "shape assumed" must be checked against Sure's OpenAPI spec.
+//   - List envelopes and split responses were checked against Sure's OpenAPI
+//     spec (AccountCollection, CategoryCollection, TagCollection, Split).
+//   - Response fields not named in that check are still unverified.
 package sure
 
-import "github.com/shopspring/decimal"
+import (
+	"encoding/json"
+
+	"github.com/shopspring/decimal"
+)
 
 // Transaction natures accepted by Sure.
 const (
@@ -118,9 +124,9 @@ type TransactionRequest struct {
 	TransferAccountID string          `json:"transfer_account_id,omitempty"`
 }
 
-// transactionEnvelope wraps TransactionRequest as {"transaction": {...}}.
+// transactionEnvelope wraps transactionPayload as {"transaction": {...}}.
 type transactionEnvelope struct {
-	Transaction TransactionRequest `json:"transaction"`
+	Transaction transactionPayload `json:"transaction"`
 }
 
 // SplitLine is one child line of a split transaction. Children must sum exactly
@@ -138,7 +144,14 @@ type splitBody struct {
 }
 
 type splitPayload struct {
-	Splits []SplitLine `json:"splits"`
+	Splits []splitLinePayload `json:"splits"`
+}
+
+// splitResponse is the body of POST /api/v1/transactions/{id}/split (Split
+// schema, spec line 92). The children are the split's child transactions.
+type splitResponse struct {
+	TransactionID string        `json:"transaction_id"`
+	Children      []Transaction `json:"children"`
 }
 
 // Trade is a Sure investment trade as returned by the API.
@@ -175,9 +188,9 @@ type TradeRequest struct {
 	TransferAccountID string          `json:"transfer_account_id,omitempty"`
 }
 
-// tradeEnvelope wraps TradeRequest as {"trade": {...}}.
+// tradeEnvelope wraps tradePayload as {"trade": {...}}.
 type tradeEnvelope struct {
-	Trade TradeRequest `json:"trade"`
+	Trade tradePayload `json:"trade"`
 }
 
 // Valuation is a Sure account valuation as returned by the API.
@@ -205,14 +218,110 @@ type valuationEnvelope struct {
 }
 
 type valuationPayload struct {
-	AccountID string          `json:"account_id"`
-	Amount    decimal.Decimal `json:"amount"`
-	Date      string          `json:"date"`
-	Notes     string          `json:"notes,omitempty"`
+	AccountID string      `json:"account_id"`
+	Amount    MoneyString `json:"amount"`
+	Date      string      `json:"date"`
+	Notes     string      `json:"notes,omitempty"`
 }
 
-// pagination is the page metadata Sure returns with list responses (shape
-// assumed: total_pages).
+// pagination is the page metadata Sure returns with list responses (Pagination
+// schema, spec line 139: total_pages).
 type pagination struct {
 	TotalPages int `json:"total_pages"`
+}
+
+// MoneyString encodes a decimal.Decimal as a JSON string with exactly two
+// decimal places, via decimal.StringFixed(2). For example 5 is sent as "5.00"
+// and 12.3 as "12.30". Go's decimal trims trailing zeros by default, which would
+// send "5". Values with more than two places are rounded to two.
+type MoneyString decimal.Decimal
+
+// MarshalJSON implements json.Marshaler.
+func (m MoneyString) MarshalJSON() ([]byte, error) {
+	return json.Marshal(decimal.Decimal(m).StringFixed(2))
+}
+
+// QtyString encodes a quantity as a JSON string with the decimal places the value
+// needs, and never fewer than two. It never rounds, because the places come from
+// the value's exponent. For example 2 is sent as "2.00", 0.5 as "0.50", and 0.123
+// as "0.123".
+type QtyString decimal.Decimal
+
+// MarshalJSON implements json.Marshaler.
+func (q QtyString) MarshalJSON() ([]byte, error) {
+	d := decimal.Decimal(q)
+	places := -d.Exponent()
+	if places < 2 {
+		places = 2
+	}
+	return json.Marshal(d.StringFixed(places))
+}
+
+// transactionPayload is the wire form of TransactionRequest. Its fields match
+// TransactionRequest, with Amount encoded by MoneyString.
+type transactionPayload struct {
+	AccountID         string      `json:"account_id"`
+	Date              string      `json:"date"`
+	Amount            MoneyString `json:"amount"`
+	Name              string      `json:"name"`
+	Nature            string      `json:"nature"`
+	CategoryID        string      `json:"category_id,omitempty"`
+	TagIDs            []string    `json:"tag_ids,omitempty"`
+	Notes             string      `json:"notes,omitempty"`
+	Currency          string      `json:"currency"`
+	ExternalID        string      `json:"external_id,omitempty"`
+	TransferAccountID string      `json:"transfer_account_id,omitempty"`
+}
+
+// tradePayload is the wire form of TradeRequest. Qty uses QtyString, and Price,
+// Amount, and Fee use MoneyString.
+type tradePayload struct {
+	AccountID         string      `json:"account_id"`
+	Date              string      `json:"date"`
+	Type              string      `json:"type"`
+	Qty               QtyString   `json:"qty"`
+	Price             MoneyString `json:"price"`
+	Amount            MoneyString `json:"amount"`
+	Fee               MoneyString `json:"fee"`
+	Currency          string      `json:"currency"`
+	SecurityID        string      `json:"security_id,omitempty"`
+	Ticker            string      `json:"ticker,omitempty"`
+	ManualTicker      string      `json:"manual_ticker,omitempty"`
+	TransferAccountID string      `json:"transfer_account_id,omitempty"`
+}
+
+// splitLinePayload is the wire form of SplitLine, with Amount encoded by
+// MoneyString.
+type splitLinePayload struct {
+	Amount     MoneyString `json:"amount"`
+	Name       string      `json:"name,omitempty"`
+	CategoryID string      `json:"category_id,omitempty"`
+	TagIDs     []string    `json:"tag_ids,omitempty"`
+}
+
+func newTransactionPayload(r TransactionRequest) transactionPayload {
+	return transactionPayload{
+		AccountID: r.AccountID, Date: r.Date, Amount: MoneyString(r.Amount), Name: r.Name,
+		Nature: r.Nature, CategoryID: r.CategoryID, TagIDs: r.TagIDs, Notes: r.Notes,
+		Currency: r.Currency, ExternalID: r.ExternalID, TransferAccountID: r.TransferAccountID,
+	}
+}
+
+func newTradePayload(r TradeRequest) tradePayload {
+	return tradePayload{
+		AccountID: r.AccountID, Date: r.Date, Type: r.Type, Qty: QtyString(r.Qty),
+		Price: MoneyString(r.Price), Amount: MoneyString(r.Amount), Fee: MoneyString(r.Fee),
+		Currency: r.Currency, SecurityID: r.SecurityID, Ticker: r.Ticker,
+		ManualTicker: r.ManualTicker, TransferAccountID: r.TransferAccountID,
+	}
+}
+
+func newSplitLinePayloads(lines []SplitLine) []splitLinePayload {
+	out := make([]splitLinePayload, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, splitLinePayload{
+			Amount: MoneyString(l.Amount), Name: l.Name, CategoryID: l.CategoryID, TagIDs: l.TagIDs,
+		})
+	}
+	return out
 }

@@ -178,9 +178,14 @@ func (c *Client) CreateCategory(ctx context.Context, req CategoryRequest) (*Cate
 
 // ---------- Tags ----------
 
-// Tags lists every Sure tag, following pagination.
+// Tags lists every Sure tag. The spec's TagCollection (types.go, line 1434) is a
+// bare JSON array with no pagination, so this is a single request.
 func (c *Client) Tags(ctx context.Context) ([]Tag, error) {
-	return listAll[Tag](ctx, c, "tags", "tags")
+	var out []Tag
+	if err := c.get(ctx, []string{"tags"}, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // CreateTag creates a tag.
@@ -197,7 +202,7 @@ func (c *Client) CreateTag(ctx context.Context, req TagRequest) (*Tag, error) {
 // retried POST dedupes on Sure's side (verified, R2).
 func (c *Client) CreateTransaction(ctx context.Context, req TransactionRequest) (*Transaction, error) {
 	var out Transaction
-	err := c.write(ctx, http.MethodPost, []string{"transactions"}, transactionEnvelope{Transaction: req}, &out,
+	err := c.write(ctx, http.MethodPost, []string{"transactions"}, transactionEnvelope{Transaction: newTransactionPayload(req)}, &out,
 		func() any {
 			return &Transaction{
 				ID: dryID(), Date: req.Date, Amount: req.Amount, Currency: req.Currency,
@@ -210,7 +215,7 @@ func (c *Client) CreateTransaction(ctx context.Context, req TransactionRequest) 
 // UpdateTransaction sends PATCH /api/v1/transactions/{id}.
 func (c *Client) UpdateTransaction(ctx context.Context, id string, req TransactionRequest) (*Transaction, error) {
 	var out Transaction
-	err := c.write(ctx, http.MethodPatch, []string{"transactions", id}, transactionEnvelope{Transaction: req}, &out,
+	err := c.write(ctx, http.MethodPatch, []string{"transactions", id}, transactionEnvelope{Transaction: newTransactionPayload(req)}, &out,
 		func() any {
 			return &Transaction{
 				ID: id, Date: req.Date, Amount: req.Amount, Currency: req.Currency,
@@ -226,19 +231,23 @@ func (c *Client) DeleteTransaction(ctx context.Context, id string) error {
 }
 
 // CreateSplit sends POST /api/v1/transactions/{id}/split. The children must sum
-// exactly to the parent amount; Sure enforces this.
+// exactly to the parent amount; Sure enforces this. The response is the Split
+// schema (spec line 92), and the returned slice is its children.
 func (c *Client) CreateSplit(ctx context.Context, parentID string, lines []SplitLine) ([]Transaction, error) {
-	var out []Transaction
-	body := splitBody{Split: splitPayload{Splits: lines}}
+	var out splitResponse
+	body := splitBody{Split: splitPayload{Splits: newSplitLinePayloads(lines)}}
 	err := c.write(ctx, http.MethodPost, []string{"transactions", parentID, "split"}, body, &out,
 		func() any {
-			res := make([]Transaction, 0, len(lines))
+			res := splitResponse{TransactionID: parentID, Children: make([]Transaction, 0, len(lines))}
 			for _, l := range lines {
-				res = append(res, Transaction{ID: dryID(), Amount: l.Amount, Name: l.Name})
+				res.Children = append(res.Children, Transaction{ID: dryID(), Amount: l.Amount, Name: l.Name})
 			}
 			return &res
 		})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out.Children, nil
 }
 
 // ---------- Trades ----------
@@ -247,7 +256,7 @@ func (c *Client) CreateSplit(ctx context.Context, parentID string, lines []Split
 // the request type has no such fields (SPEC §4.4).
 func (c *Client) CreateTrade(ctx context.Context, req TradeRequest) (*Trade, error) {
 	var out Trade
-	err := c.write(ctx, http.MethodPost, []string{"trades"}, tradeEnvelope{Trade: req}, &out,
+	err := c.write(ctx, http.MethodPost, []string{"trades"}, tradeEnvelope{Trade: newTradePayload(req)}, &out,
 		func() any {
 			return &Trade{
 				ID: dryID(), Date: req.Date, Type: req.Type, Qty: req.Qty, Price: req.Price,
@@ -270,7 +279,7 @@ func (c *Client) CreateValuation(ctx context.Context, req ValuationRequest) (*Va
 	var out Valuation
 	body := valuationEnvelope{
 		Valuation: valuationPayload{
-			AccountID: req.AccountID, Amount: req.Amount, Date: req.Date, Notes: req.Notes,
+			AccountID: req.AccountID, Amount: MoneyString(req.Amount), Date: req.Date, Notes: req.Notes,
 		},
 		Upsert: req.Upsert,
 	}
