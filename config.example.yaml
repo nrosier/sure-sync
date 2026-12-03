@@ -1,5 +1,7 @@
 # Copy to config.yaml and set each Actual account id. Credentials stay in the environment, never in this file. Missing entries are an error, never a default.
 # Map each Actual account id to an existing Sure account UUID. sure-sync never creates accounts; a missing mapping is skipped and reported.
+# First day to sync. Each account starts from a reconciliation valuation at this date, set to its Actual balance then.
+start_date: 2026-12-01
 account_map:
   "<actual-account-id>": "<sure-account-uuid>"
 actual_currency:

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,6 +32,7 @@ const (
 	envSureBaseURL          = "SURE_BASE_URL"
 	envSureAPIKey           = "SURE_API_KEY"
 	envStateDBPath          = "STATE_DB_PATH"
+	envStartDate            = "START_DATE"
 	envSyncInterval         = "SYNC_INTERVAL"
 	envRateLimitRPS         = "RATE_LIMIT_RPS"
 	envActualServerURL      = "ACTUAL_SERVER_URL"
@@ -44,12 +46,15 @@ const (
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+var startDatePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+
 // Config is the fully resolved sure-sync configuration.
 type Config struct {
 	ConfigPath        string
 	SureBaseURL       string
 	SureAPIKey        string
 	StateDBPath       string
+	StartDate         string // YYYY-MM-DD; the first day to sync. Required, no default.
 	SyncInterval      string
 	RateLimitRPS      float64
 	AccountMap        map[string]string // source account id -> Sure account UUID
@@ -80,6 +85,7 @@ type WealthfolioConfig struct {
 type fileConfig struct {
 	Sure              fileSure          `yaml:"sure"`
 	StateDBPath       string            `yaml:"state_db_path"`
+	StartDate         string            `yaml:"start_date"`
 	SyncInterval      string            `yaml:"sync_interval"`
 	RateLimitRPS      *float64          `yaml:"rate_limit_rps"`
 	AccountMap        map[string]string `yaml:"account_map"`
@@ -158,6 +164,7 @@ func applyFile(path string, cfg *Config) error {
 	setIfNotEmpty(&cfg.SureBaseURL, fc.Sure.BaseURL)
 	setIfNotEmpty(&cfg.SureAPIKey, fc.Sure.APIKey)
 	setIfNotEmpty(&cfg.StateDBPath, fc.StateDBPath)
+	setIfNotEmpty(&cfg.StartDate, fc.StartDate)
 	setIfNotEmpty(&cfg.SyncInterval, fc.SyncInterval)
 	if fc.RateLimitRPS != nil {
 		cfg.RateLimitRPS = *fc.RateLimitRPS
@@ -190,6 +197,7 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 	setIfNotEmpty(&cfg.SureBaseURL, env(envSureBaseURL))
 	setIfNotEmpty(&cfg.SureAPIKey, env(envSureAPIKey))
 	setIfNotEmpty(&cfg.StateDBPath, env(envStateDBPath))
+	setIfNotEmpty(&cfg.StartDate, env(envStartDate))
 	setIfNotEmpty(&cfg.SyncInterval, env(envSyncInterval))
 	setIfNotEmpty(&cfg.Actual.ServerURL, env(envActualServerURL))
 	setIfNotEmpty(&cfg.Actual.Password, env(envActualPassword))
@@ -225,6 +233,18 @@ func (c Config) validate() error {
 
 	if c.SureAPIKey == "" {
 		errs = append(errs, fmt.Errorf("%s is required", envSureAPIKey))
+	}
+
+	// The value is never echoed: only the field name appears in the message.
+	switch {
+	case c.StartDate == "":
+		errs = append(errs, fmt.Errorf("%s (start_date) is required", envStartDate))
+	case !startDatePattern.MatchString(c.StartDate):
+		errs = append(errs, fmt.Errorf("%s (start_date) must be a date in YYYY-MM-DD form", envStartDate))
+	default:
+		if _, err := time.Parse("2006-01-02", c.StartDate); err != nil {
+			errs = append(errs, fmt.Errorf("%s (start_date) must be a real calendar date in YYYY-MM-DD form", envStartDate))
+		}
 	}
 
 	if !(c.RateLimitRPS > 0) || math.IsInf(c.RateLimitRPS, 0) {
