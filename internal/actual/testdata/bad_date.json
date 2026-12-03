@@ -1,0 +1,1 @@
+{"version":1,"status":"ok","exportedAt":"2026-12-01T10:00:00.000Z","accounts":[{"id":"acc-1","name":"Test Bank"}],"categoryGroups":[],"categories":[],"payees":[{"id":"pay-1","name":"Test Payee"}],"transactions":[{"id":"tx-1","accountId":"acc-1","amount":-100,"date":"2026-12-03T00:00:00","payee":"pay-1","subtransactions":[]}]}

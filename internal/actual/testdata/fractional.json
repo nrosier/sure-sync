@@ -1,0 +1,1 @@
+{"version":1,"status":"ok","exportedAt":"2026-12-01T10:00:00.000Z","accounts":[{"id":"acc-1","name":"Test Bank"}],"categoryGroups":[],"categories":[],"payees":[{"id":"pay-1","name":"Synthetic Fractional Payee"}],"transactions":[{"id":"tx-1","accountId":"acc-1","amount":12.5,"date":"2026-11-02","payee":"pay-1","subtransactions":[]}]}
