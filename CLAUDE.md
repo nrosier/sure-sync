@@ -53,19 +53,20 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Actual Budget and Wealthfolio are READ-ONLY. sure-sync never writes to them (user rule).
 - Bodies are wrapped: {"transaction": {...}} and {"trade": {...}} (SPEC §4, R1).
 - Dividend trades use a positive `amount`, which the UI shows as an inflow. Never infer direction from the API's returned `amount` (SPEC §4.4 item 2).
+- Wealthfolio DIVIDEND amount is net; the Sure dividend trade uses gross = amount + tax, and tax is a separate Investment Taxes expense (SPEC §4.4 item 2).
 - Actual dates are plain YYYY-MM-DD, and split children come from the parent's `subtransactions` array (SPEC §3.1).
 - Wealthfolio result rows use camelCase keys, and paging is 1-based (SPEC §3.2).
 - Actual transfers are two-way links in different accounts with opposite amounts; one Sure transfer per pair, never two independent rows (SPEC §3.1, §4.3).
 - Starting balance is a reconciliation valuation at the start date; the balance is the latest valuation plus later non-excluded transactions (SPEC §4.1).
 - Investment-to-bank transfers are one deposit or withdrawal trade with transfer_account_id (SPEC §4.3).
+- `transfer_account_id` on POST /api/v1/transactions records no link; use POST /api/v1/trades on an investment account only (SPEC §4.3).
+- Wealthfolio DEPOSIT and WITHDRAWAL map to native deposit and withdrawal trades on the investment account (SPEC §4.4 item 5).
 
 ## OPEN ITEMS
 
 Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not this repo, and is the authority for payload shapes. The items below are open. Check each item against that spec before implementing the related code:
 
-- DEPOSIT/WITHDRAWAL mapping: kind is read-only; native trade types deposit and withdrawal exist (SPEC §4.4 item 5).
 - Bank-to-bank transfer routing: no Sure route creates a linked pair of bank accounts (SPEC §4.3, D3b).
-- Dividend amount: gross or net of tax in Wealthfolio (SPEC §4.4 item 2, to-verify).
 
 ## TESTING
 

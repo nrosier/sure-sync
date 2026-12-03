@@ -34,15 +34,17 @@ Actual Budget is read through the official `@actual-app/api` Node client, which 
   - Convert Actual's integer cents (e.g., `-7550` = `-75.50`) using `decimal.New(amount, -2)`. Verified: amounts arrive as integers (S4). Verified: all 1445 amounts are integers.
 
 ### 3.2 Wealthfolio Reader
-Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) using a read-only personal access token (`WF_MCP_TOKEN`). Only read tools are called. The client allowlists read tools by name, because the server also exposes write-capable tools such as `prepare_budget_change` and `create_categorization_rule` (S2, S3). Live-verified: initialize returns 200 and a session id (S4). The `app.db` direct read is dropped. The activity read is `search_activities` (read-only per its `readOnlyHint` annotation). It takes camelCase optional arguments `accountId`, `activityType`, `dateFrom`, `dateTo`, `symbol`, `query`, `needsReview`, `page`, and `pageSize`. Paging is 1-based (page 1 returns rows; page 0 untested). The result is `structuredContent.activities` with `totalRowCount` and `totalPages`. Decision: the sync pages through all results (page 1 to `totalPages`, with `pageSize` set as high as the server allows; the server's maximum is to-verify).
+Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) using a read-only personal access token (`WF_MCP_TOKEN`). Only read tools are called. The client allowlists read tools by name, because the server also exposes write-capable tools such as `prepare_budget_change` and `create_categorization_rule` (S2, S3). Live-verified: initialize returns 200 and a session id (S4). The `app.db` direct read is dropped. The activity read is `search_activities` (read-only per its `readOnlyHint` annotation). It takes camelCase optional arguments `accountId`, `activityType`, `dateFrom`, `dateTo`, `symbol`, `query`, `needsReview`, `page`, and `pageSize`. Paging is 1-based (page 1 returns rows). Page size is clamped to 200 on the server (verified). Page 0 is valid but returns the same rows as page 1. The result is `structuredContent.activities` with `totalRowCount` and `totalPages`. Decision: the sync pages through all results (page 1 to `totalPages`, with `pageSize` set as high as the server allows; the server's maximum is 200 (verified)).
+- **Income summary (`get_income`):** The Wealthfolio `get_income` tool returns totalIncome and a byType breakdown (verified, F5). It is read-only and optional for sync.
 - **Accounts (`accounts`):** `id`, `name`, `currency`, `account_type`, `is_active`.
 - **Assets / Securities (`assets`):** `id`, `symbol`, `name`, `asset_type`, `currency` (map Yahoo-compatible symbols like `IWDA.AS`, `IBM`).
 - **Activities (`search_activities`):** Verified field names on result rows are camelCase: `date` (ISO-8601 with offset), `activityType`, `amount`, `quantity`, `unitPrice`, `fee`, `currency`, `accountId`, `notes`, `status`. Note that the spec's `activity_date`, `unit_price`, and `account_id` map to `date`, `unitPrice`, and `accountId` on rows. `comment` is not a row key; `notes` is. The field names below are the database names and are mapped to the result rows. Withholding tax is in the `tax` field on DIVIDEND and INTEREST rows; `fee` is set on BUY and SELL rows (verified: 5 DIVIDEND and 4 INTEREST rows carry tax, 8 BUY and 1 SELL carry fee). This instance has no standalone TAX or FEE activities.
   - `BUY` / `SELL`: `id`, `account_id`, `asset_id`, `activity_date`, `quantity`, `unit_price`, `fee`, `currency`, `notes`.
-  - `DIVIDEND` / `INTEREST`: `id`, `account_id`, `asset_id`, `activity_date`, `amount` (or `quantity * unit_price`), `fee`, `currency`, `notes`.
+  - `DIVIDEND` / `INTEREST`: `id`, `account_id`, `asset_id`, `activity_date`, `amount` (or `quantity * unit_price`), `fee`, `currency`, `notes`. DIVIDEND `amount` is NET of withholding tax; gross = amount + tax (verified, 2026-08-10 row: 46.36 + 8.18 = 54.54).
   - `TAX` (Withholding tax / Belgian TOB): `id`, `account_id`, `asset_id`, `activity_date`, `fee` / `amount`, `currency`, `notes`.
   - `FEE` (Standalone account/custody fees): `id`, `account_id`, `activity_date`, `fee` / `amount`, `currency`, `notes`.
   - `DEPOSIT` / `WITHDRAWAL` / `TRANSFER_IN` / `TRANSFER_OUT`: `id`, `account_id`, `activity_date`, `amount`, `currency`, `notes`.
+  - DEPOSIT and WITHDRAWAL rows have no `symbol` (verified on all rows), so they map to cash flows, not to a security (F4).
 
 ---
 
@@ -74,7 +76,7 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
   - Call `/api/v1/transactions/{sure_parent_id}/split` passing the child splits (`amount`, `category_id`, `notes`).
   - Track parent and child split state so edits to any child line item trigger an update/re-split cleanly.
 - **Transfers:**
-  - Investment-to-bank transfer (D3): create one deposit or withdrawal trade on the investment account with `transfer_account_id` (POST /api/v1/trades). Sure links both sides. Do not send two independent categorized transactions.
+  - Investment-to-bank transfer (D3): create one deposit or withdrawal trade on the investment account with `transfer_account_id` (POST /api/v1/trades). Sure links both sides. Do not send two independent categorized transactions. `transfer_account_id` on POST /api/v1/transactions is accepted with 201 but records no link (verified, F2), so it must not be used for transfers.
   - Bank-to-bank transfer (D3b, OPEN): Sure has no route to link two bank accounts, because trades require an investment account (422 verified). The design is not decided.
   - If only one side is in a synced account (e.g., transfer to an external un-synced account), treat it as a standard `income` or `expense`.
 
@@ -86,7 +88,7 @@ Map Wealthfolio activities into Sure's polymorphic investment ledger:
    - **Gotcha:** Do **not** send `category_id` on `POST /api/v1/trades` (Sure's trade endpoint rejects or errors on category IDs).
 2. **`DIVIDEND` / `INTEREST` → `POST /api/v1/trades`:**
    - Use `type: "dividend"` or `type: "interest"` on `POST /api/v1/trades` instead of a categorized transaction (D3). Do not send `category_id`; trade POST does not accept it, so these are not mapped to a category.
-   - Withholding tax (D1): record the tax as a categorized expense transaction in Investment Taxes on the same account. The dividend trade carries the gross amount. Whether Wealthfolio's `amount` is gross or net is to-verify.
+   - Withholding tax (D1): record the tax as a categorized expense transaction in Investment Taxes on the same account. The dividend trade carries the gross amount, computed as Wealthfolio `amount` + `tax` (verified: net 46.36 + tax 8.18 = gross 54.54), so the gross trade and the tax expense reconcile to the net cash received.
    - Withholding tax on a dividend or interest row is read from `tax > 0`, not `fee > 0`. Verified on the playground: a positive `amount` on a `dividend` trade shows as a green inflow in the Sure UI, and the account balance rose by the same amount. The API read-back returned `amount` -0.20 for that trade, so the response sign must not be used to infer direction.
 3. **`TAX` (Withholding Tax / TOB) → `POST /api/v1/transactions`:**
    - Record as a cash outflow on the investment account: `nature: "expense"`, `amount: abs(tax_amount)`, `category_id` mapped to a configurable `"Investment Taxes"` category (D2), and descriptive `notes` (e.g., `"Withholding Tax - IBM"` or `"TOB - IWDA.AS"`).
@@ -95,7 +97,7 @@ Map Wealthfolio activities into Sure's polymorphic investment ledger:
    - Standalone account or custody fees not attached to a trade go as trade type `fee` via `POST /api/v1/trades`, with a positive `amount` and no `category_id`. This was accepted on the playground and stored as +0.10 (R-fee).
 5. **`DEPOSIT` / `WITHDRAWAL` → `POST /api/v1/transactions`:**
    - Record with `kind: "investment_contribution"` (or link as a transfer if matched with an Actual Budget bank transfer) so Sure separates capital inflows from portfolio returns.
-   - OPEN: `kind` is read-only in responses and cannot be set on write. The native option is trade types `deposit` and `withdrawal`.
+   - `kind` is read-only in responses and cannot be set on write. Decision: map DEPOSIT and WITHDRAWAL to Sure's native `deposit` and `withdrawal` trade types via POST /api/v1/trades on the investment account (user-approved). Sure stores them as transactions. No category, and no security, since Wealthfolio rows have no symbol.
 
 ---
 
