@@ -63,9 +63,15 @@ CREATE TABLE IF NOT EXISTS sync_pairs (
     payload_hash TEXT NOT NULL,
     is_deleted INTEGER NOT NULL DEFAULT 0,
     last_synced_at DATETIME NOT NULL,
+    account_a TEXT NOT NULL DEFAULT '',
+    account_b TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (source, pair_id)
 );
 `
+
+// pairAccountColumns are added to sync_pairs by migratePairAccounts when an
+// existing state file predates them.
+var pairAccountColumns = []string{"account_a", "account_b"}
 
 // Entity is one row of sync_entities.
 type Entity struct {
@@ -120,7 +126,54 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create state schema: %w", err)
 	}
+	if err := migratePairAccounts(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// migratePairAccounts adds the account_a and account_b columns to an existing
+// sync_pairs table. CREATE TABLE IF NOT EXISTS does not alter a table created
+// before the columns existed. Each column is added only when it is missing, so
+// running the migration again is a no-op.
+func migratePairAccounts(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(sync_pairs)`)
+	if err != nil {
+		return fmt.Errorf("migrate sync_pairs: %w", err)
+	}
+	present := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			colType string
+			notNull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("migrate sync_pairs: %w", err)
+		}
+		present[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("migrate sync_pairs: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate sync_pairs: %w", err)
+	}
+	for _, col := range pairAccountColumns {
+		if present[col] {
+			continue
+		}
+		if _, err := db.Exec(fmt.Sprintf(`ALTER TABLE sync_pairs ADD COLUMN %s TEXT NOT NULL DEFAULT ''`, col)); err != nil {
+			return fmt.Errorf("migrate sync_pairs add %s: %w", col, err)
+		}
+	}
+	return nil
 }
 
 // OpenReadOnly opens an existing SQLite state database at path in read-only
