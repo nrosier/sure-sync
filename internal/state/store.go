@@ -52,6 +52,19 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     deleted_count INTEGER DEFAULT 0,
     error_message TEXT
 );
+
+CREATE TABLE IF NOT EXISTS sync_pairs (
+    source TEXT NOT NULL,
+    pair_id TEXT NOT NULL,
+    leg_a_source_id TEXT NOT NULL,
+    leg_b_source_id TEXT NOT NULL,
+    sure_id_a TEXT NOT NULL,
+    sure_id_b TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0,
+    last_synced_at DATETIME NOT NULL,
+    PRIMARY KEY (source, pair_id)
+);
 `
 
 // Entity is one row of sync_entities.
@@ -106,6 +119,25 @@ func Open(dbPath string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create state schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// OpenReadOnly opens an existing SQLite state database at path in read-only
+// mode. It returns an error if the file does not exist (it never creates it)
+// and runs no DDL. Used for dry-run; never creates or migrates the file.
+func OpenReadOnly(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("open state db read-only: %w", err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return nil, fmt.Errorf("open state db read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open state db read-only: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -187,6 +219,45 @@ func (s *Store) MarkDeleted(source, entityType, sourceID string, syncedAt time.T
 		return fmt.Errorf("mark entity deleted: no entity for %s/%s/%s", source, entityType, sourceID)
 	}
 	return nil
+}
+
+// ListEntities returns every sync_entities row for the source and entity type.
+// Rows with is_deleted = 1 are omitted unless includeDeleted is true.
+func (s *Store) ListEntities(source, entityType string, includeDeleted bool) ([]Entity, error) {
+	query := `SELECT source, entity_type, source_id, sure_id, payload_hash, is_deleted, last_synced_at
+	            FROM sync_entities
+	           WHERE source = ? AND entity_type = ?`
+	if !includeDeleted {
+		query += ` AND is_deleted = 0`
+	}
+	query += ` ORDER BY source_id`
+	rows, err := s.db.Query(query, source, entityType)
+	if err != nil {
+		return nil, fmt.Errorf("list entities: %w", err)
+	}
+	defer rows.Close()
+	var out []Entity
+	for rows.Next() {
+		var (
+			e        Entity
+			deleted  int
+			syncedAt string
+		)
+		if err := rows.Scan(&e.Source, &e.EntityType, &e.SourceID, &e.SureID, &e.PayloadHash, &deleted, &syncedAt); err != nil {
+			return nil, fmt.Errorf("list entities: %w", err)
+		}
+		t, err := time.Parse(time.RFC3339, syncedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse last_synced_at: %w", err)
+		}
+		e.IsDeleted = deleted != 0
+		e.LastSyncedAt = t
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list entities: %w", err)
+	}
+	return out, nil
 }
 
 // StartRun records a new sync run with status "running" and returns its id.

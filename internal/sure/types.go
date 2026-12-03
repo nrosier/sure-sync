@@ -184,9 +184,9 @@ type splitPayload struct {
 	Splits []splitLinePayload `json:"splits"`
 }
 
-// splitResponse is the body of POST /api/v1/transactions/{id}/split (Split
+// Split is the response of POST and PATCH /api/v1/transactions/{id}/split (Split
 // schema, spec line 92). The children are the split's child transactions.
-type splitResponse struct {
+type Split struct {
 	TransactionID string        `json:"transaction_id"`
 	Children      []Transaction `json:"children"`
 }
@@ -259,6 +259,19 @@ type valuationPayload struct {
 	Amount    MoneyString `json:"amount"`
 	Date      string      `json:"date"`
 	Notes     string      `json:"notes,omitempty"`
+}
+
+// valuationUpdateEnvelope is the body of PATCH /api/v1/valuations/{id}.
+type valuationUpdateEnvelope struct {
+	Valuation valuationUpdatePayload `json:"valuation"`
+}
+
+// valuationUpdatePayload carries the fields of a valuation update. Amount and
+// Date are always sent together, because Sure returns 422 when either is missing.
+type valuationUpdatePayload struct {
+	Amount MoneyString `json:"amount"`
+	Date   string      `json:"date"`
+	Notes  string      `json:"notes,omitempty"`
 }
 
 // pagination is the page metadata Sure returns with list responses (Pagination

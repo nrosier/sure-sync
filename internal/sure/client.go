@@ -234,11 +234,11 @@ func (c *Client) DeleteTransaction(ctx context.Context, id string) error {
 // exactly to the parent amount; Sure enforces this. The response is the Split
 // schema (spec line 92), and the returned slice is its children.
 func (c *Client) CreateSplit(ctx context.Context, parentID string, lines []SplitLine) ([]Transaction, error) {
-	var out splitResponse
+	var out Split
 	body := splitBody{Split: splitPayload{Splits: newSplitLinePayloads(lines)}}
 	err := c.write(ctx, http.MethodPost, []string{"transactions", parentID, "split"}, body, &out,
 		func() any {
-			res := splitResponse{TransactionID: parentID, Children: make([]Transaction, 0, len(lines))}
+			res := Split{TransactionID: parentID, Children: make([]Transaction, 0, len(lines))}
 			for _, l := range lines {
 				res.Children = append(res.Children, Transaction{ID: dryID(), Amount: l.Amount, Name: l.Name})
 			}
@@ -248,6 +248,37 @@ func (c *Client) CreateSplit(ctx context.Context, parentID string, lines []Split
 		return nil, err
 	}
 	return out.Children, nil
+}
+
+// UpdateSplit sends PATCH /api/v1/transactions/{id}/split with the same body as
+// CreateSplit. The children must sum exactly to the parent amount. The response
+// is the Split schema, and its children are the split's child transactions.
+func (c *Client) UpdateSplit(ctx context.Context, parentID string, lines []SplitLine) (Split, error) {
+	var out Split
+	body := splitBody{Split: splitPayload{Splits: newSplitLinePayloads(lines)}}
+	err := c.write(ctx, http.MethodPatch, []string{"transactions", parentID, "split"}, body, &out,
+		func() any {
+			res := Split{TransactionID: parentID, Children: make([]Transaction, 0, len(lines))}
+			for _, l := range lines {
+				res.Children = append(res.Children, Transaction{ID: dryID(), Amount: l.Amount, Name: l.Name})
+			}
+			return &res
+		})
+	if err != nil {
+		return Split{}, err
+	}
+	return out, nil
+}
+
+// DeleteSplit sends DELETE /api/v1/transactions/{id}/split. A 404 means the
+// split is already gone, so it is treated as success.
+func (c *Client) DeleteSplit(ctx context.Context, parentID string) error {
+	err := c.write(ctx, http.MethodDelete, []string{"transactions", parentID, "split"}, nil, nil, nil)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 // ---------- Trades ----------
@@ -286,6 +317,26 @@ func (c *Client) CreateValuation(ctx context.Context, req ValuationRequest) (*Va
 	err := c.write(ctx, http.MethodPost, []string{"valuations"}, body, &out,
 		func() any { return &Valuation{ID: dryID(), Date: req.Date, Amount: req.Amount} })
 	return ptrOrErr(&out, err)
+}
+
+// UpdateValuation sends PATCH /api/v1/valuations/{id}. Amount and date are always
+// sent together, because Sure returns 422 when either one is missing, so an
+// empty date is rejected before any request is made. AccountID and Upsert are
+// not part of the update body.
+func (c *Client) UpdateValuation(ctx context.Context, id string, req ValuationRequest) (Valuation, error) {
+	if req.Date == "" {
+		return Valuation{}, errors.New("sure: valuation date is required for update")
+	}
+	var out Valuation
+	body := valuationUpdateEnvelope{
+		Valuation: valuationUpdatePayload{Amount: MoneyString(req.Amount), Date: req.Date, Notes: req.Notes},
+	}
+	err := c.write(ctx, http.MethodPatch, []string{"valuations", id}, body, &out,
+		func() any { return &Valuation{ID: id, Date: req.Date, Amount: req.Amount} })
+	if err != nil {
+		return Valuation{}, err
+	}
+	return out, nil
 }
 
 // ---------- HTTP plumbing ----------

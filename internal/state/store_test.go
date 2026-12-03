@@ -78,6 +78,17 @@ func TestOpen_CreatesSpecTables(t *testing.T) {
 	}
 }
 
+func TestOpenCreatesSyncPairs(t *testing.T) {
+	s := openTempStore(t)
+
+	got := tableColumns(t, s, "sync_pairs")
+	for _, col := range []string{"leg_a_source_id", "sure_id_b", "payload_hash"} {
+		if _, ok := got[col]; !ok {
+			t.Errorf("sync_pairs missing column %q; columns = %v", col, got)
+		}
+	}
+}
+
 func TestOpen_ReopenIsIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sync_state.db")
 	s1, err := Open(path)

@@ -792,6 +792,198 @@ func TestBaseURLJoinHasNoDoubleSlash(t *testing.T) {
 	}
 }
 
+func TestUpdateSplitBody(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{"transaction_id":"parent-1","children":[{"id":"c1","amount":"5.00","amount_decimal":"5.00"},{"id":"c2","amount":"7.00","amount_decimal":"7.00"}]}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+	lines := []SplitLine{
+		{Amount: decimal.NewFromInt(5), CategoryID: "cat-1"},
+		{Amount: decimal.RequireFromString("7"), Name: "Snacks"},
+	}
+	got, err := c.UpdateSplit(context.Background(), "parent-1", lines)
+	if err != nil {
+		t.Fatalf("UpdateSplit: %v", err)
+	}
+	if last := f.last(); last.Method != http.MethodPatch || last.Path != "/api/v1/transactions/parent-1/split" {
+		t.Errorf("split update went to %s %s", last.Method, last.Path)
+	}
+	if len(got.Children) != 2 || got.Children[0].ID != "c1" {
+		t.Errorf("children = %+v, want c1 and c2", got.Children)
+	}
+	split, ok := decodeBody(t, f.last().Body)["split"].(map[string]any)
+	if !ok {
+		t.Fatalf("body has no top-level split object")
+	}
+	splits, ok := split["splits"].([]any)
+	if !ok || len(splits) != 2 {
+		t.Fatalf("splits = %v, want 2 children", split["splits"])
+	}
+	assertDecimalString(t, splits[0].(map[string]any)["amount"], "5.00")
+	if got := wireString(t, splits[0].(map[string]any), "amount"); got != "5.00" {
+		t.Errorf("first split amount = %q, want \"5.00\"", got)
+	}
+	if got := wireString(t, splits[1].(map[string]any), "amount"); got != "7.00" {
+		t.Errorf("second split amount = %q, want \"7.00\"", got)
+	}
+}
+
+func TestDeleteSplitPath(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 204, ``)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	if err := c.DeleteSplit(context.Background(), "tx-7"); err != nil {
+		t.Fatalf("DeleteSplit: %v", err)
+	}
+	got := f.last()
+	if got.Method != http.MethodDelete || got.Path != "/api/v1/transactions/tx-7/split" {
+		t.Errorf("delete split went to %s %s", got.Method, got.Path)
+	}
+	if got.Header.Get("X-Api-Key") != fakeKey {
+		t.Errorf("X-Api-Key missing on split delete")
+	}
+}
+
+func TestDeleteSplitNotFoundIsSuccess(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 404, `{"error":"not found"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	if err := c.DeleteSplit(context.Background(), "tx-7"); err != nil {
+		t.Fatalf("DeleteSplit on 404 returned %v, want nil", err)
+	}
+}
+
+func TestUpdateValuationBody(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{"id":"val-1","date":"2026-01-01","amount":"1000.00"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	got, err := c.UpdateValuation(context.Background(), "val-1", ValuationRequest{
+		AccountID: "acc-1",
+		Amount:    decimal.RequireFromString("1000"),
+		Date:      "2026-01-01",
+	})
+	if err != nil {
+		t.Fatalf("UpdateValuation: %v", err)
+	}
+	if last := f.last(); last.Method != http.MethodPatch || last.Path != "/api/v1/valuations/val-1" {
+		t.Errorf("valuation update went to %s %s", last.Method, last.Path)
+	}
+	if got.ID != "val-1" {
+		t.Errorf("ID = %q, want val-1", got.ID)
+	}
+	body := decodeBody(t, f.last().Body)
+	val, ok := body["valuation"].(map[string]any)
+	if !ok {
+		t.Fatalf("body has no top-level valuation object: %v", body)
+	}
+	if got := wireString(t, val, "amount"); got != "1000.00" {
+		t.Errorf("amount = %q, want \"1000.00\"", got)
+	}
+	if got := wireString(t, val, "date"); got != "2026-01-01" {
+		t.Errorf("date = %q, want \"2026-01-01\"", got)
+	}
+	if _, present := val["account_id"]; present {
+		t.Error("valuation update body contains account_id")
+	}
+}
+
+func TestUpdateValuationRequiresDate(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{"id":"val-1"}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	_, err := c.UpdateValuation(context.Background(), "val-1", ValuationRequest{
+		AccountID: "acc-1",
+		Amount:    decimal.NewFromInt(1000),
+	})
+	if err == nil {
+		t.Fatal("UpdateValuation with empty date returned nil error")
+	}
+	if f.count() != 0 {
+		t.Errorf("requests = %d, want 0 when date is empty", f.count())
+	}
+}
+
+func TestDryRunUpdateSplitSendsNothing(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{}, WithDryRun(true))
+
+	got, err := c.UpdateSplit(context.Background(), "parent-1", []SplitLine{{Amount: decimal.NewFromInt(5)}})
+	if err != nil {
+		t.Fatalf("UpdateSplit in dry-run: %v", err)
+	}
+	if len(got.Children) != 1 {
+		t.Errorf("dry-run children = %d, want 1", len(got.Children))
+	}
+	if f.count() != 0 {
+		t.Errorf("server saw %d requests, want 0", f.count())
+	}
+	ops := c.DryRunOperations()
+	if len(ops) != 1 || ops[0].Method != http.MethodPatch || ops[0].Path != "/api/v1/transactions/parent-1/split" {
+		t.Errorf("recorded ops = %+v, want one PATCH split", ops)
+	}
+}
+
+func TestDryRunDeleteSplitSendsNothing(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 204, ``)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{}, WithDryRun(true))
+
+	if err := c.DeleteSplit(context.Background(), "parent-1"); err != nil {
+		t.Fatalf("DeleteSplit in dry-run: %v", err)
+	}
+	if f.count() != 0 {
+		t.Errorf("server saw %d requests, want 0", f.count())
+	}
+	ops := c.DryRunOperations()
+	if len(ops) != 1 || ops[0].Method != http.MethodDelete || ops[0].Path != "/api/v1/transactions/parent-1/split" {
+		t.Errorf("recorded ops = %+v, want one DELETE split", ops)
+	}
+}
+
+func TestDryRunUpdateValuationSendsNothing(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{}, WithDryRun(true))
+
+	got, err := c.UpdateValuation(context.Background(), "val-1", ValuationRequest{
+		Amount: decimal.NewFromInt(1000), Date: "2026-01-01",
+	})
+	if err != nil {
+		t.Fatalf("UpdateValuation in dry-run: %v", err)
+	}
+	if got.ID == "" {
+		t.Errorf("dry-run valuation has no synthetic ID")
+	}
+	if f.count() != 0 {
+		t.Errorf("server saw %d requests, want 0", f.count())
+	}
+	ops := c.DryRunOperations()
+	if len(ops) != 1 || ops[0].Method != http.MethodPatch || ops[0].Path != "/api/v1/valuations/val-1" {
+		t.Errorf("recorded ops = %+v, want one PATCH valuation", ops)
+	}
+}
+
+func TestNoValuationDelete(t *testing.T) {
+	typ := reflect.TypeOf(&Client{})
+	for i := 0; i < typ.NumMethod(); i++ {
+		if name := typ.Method(i).Name; strings.HasPrefix(name, "DeleteValuation") {
+			t.Errorf("Client has forbidden method %s (Sure has no valuation delete)", name)
+		}
+	}
+}
+
 // assertDecimalString checks that v is a JSON string holding the same numeric
 // value as want. Trailing zeros may be trimmed by decimal serialization.
 func assertDecimalString(t *testing.T, v any, want string) {
