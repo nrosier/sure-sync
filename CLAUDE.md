@@ -1,0 +1,66 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## STATUS
+
+Greenfield. No code exists yet. `SPEC.md` is the source of truth for design. Implement in the order given in SPEC §8, Milestones 1 to 5.
+
+## COMMANDS
+
+No build, test, or lint commands exist yet because there is no `go.mod`. Do not assume any tooling is present.
+
+Planned commands (planned; verify once go.mod exists and update this section):
+
+- Build the binary: `CGO_ENABLED=0 go build ./cmd/sure-sync` (the `modernc.org/sqlite` driver is pure Go and the binary must be static).
+- Run all tests: `go test ./...`
+- Run a single test: `go test -run '^TestName$' ./path/to/pkg`
+- CLI flags: `--once`, `--dry-run`, `--full-resync`, `--config`.
+- Subcommand: `sure-sync status`.
+- Subcommand: `sure-sync accounts`.
+
+## ARCHITECTURE
+
+- **Data flow is one-way.** Actual Budget and Wealthfolio feed into Sure. Sure is a read-only downstream dashboard (SPEC §1).
+- **Package responsibilities** (SPEC §6):
+  - `cmd/sure-sync`: CLI flags, config loading, signal handling, scheduler loop.
+  - `internal/config`: YAML and env config parsing and validation.
+  - `internal/domain`: canonical normalized models (Account, Category, Tx, Trade).
+  - `internal/actual`: reader interface, direct SQLite reader, and optional CLI/node wrapper for Actual Budget.
+  - `internal/wealthfolio`: read-only SQLite reader for Wealthfolio `app.db`.
+  - `internal/sure`: HTTP client with retry and auth, DTOs, and domain-to-DTO mapping.
+  - `internal/state`: `sync_state.db` repository and SHA-256 hashing.
+  - `internal/syncer`: ordered reconciliation, dry-run diffing, and metrics.
+- **Reconciliation order** (SPEC §5): accounts, categories, tags, Actual transactions, then Wealthfolio activities. Later steps depend on IDs produced by earlier ones.
+- **Four-case algorithm** (SPEC §5): A create, B skip, C update, D delete. Each case is keyed on the `sync_entities` table in `sync_state.db`.
+- **Why the local state DB exists:** Sure dedupes transactions on POST via `external_id`, but PATCH/DELETE need Sure's UUID and trades have no external ID, so `sync_state.db` holds update and delete targets and trade dedup (SPEC §5).
+
+## INVARIANTS
+
+- Use `decimal.Decimal` (`github.com/shopspring/decimal`) for all money, shares, prices, and fees. Never `float64` (SPEC §2).
+- Actual amounts are integer cents. Convert with `decimal.New(amount, -2)` (SPEC §3.1).
+- Both source DBs are opened read-only with `mode=ro&_busy_timeout=5000` (SPEC §7.3).
+- Sign convention: Actual amount `< 0` maps to `expense` with `abs(amount)`; `> 0` maps to `income` (SPEC §4.3).
+- Trades must not send `category_id` (SPEC §4.4, item 1).
+- Transfers must not be double-counted as income and expense; the Sure representation is an open item (SPEC §4.3).
+- `exclude_accounts` and `exclude_categories` are honored (SPEC §7.4).
+- `--dry-run` must not mutate Sure or `sync_state.db` (SPEC §7.1).
+- Pure-Go SQLite driver, no CGO (SPEC §2).
+- sure-sync never creates Sure accounts. Every account must be in account_map with a Sure UUID (SPEC §4.1).
+- Withholding tax is a categorized expense transaction. Dividends and interest are trade types (SPEC §4.4).
+
+## OPEN ITEMS
+
+Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not this repo, and is the authority for payload shapes. The items below are open. Check each item against that spec before implementing the related code:
+
+- Setting an opening/anchor balance through the API (F4; `POST /api/v1/valuations` is unread) (SPEC §4.1).
+- Whether Sure accepts transactions on investment accounts. Needs a live check (SPEC §4.4 item 3).
+- Whether an `external_id` replay updates fields (SPEC §5).
+- Whether `notes` is accepted on trades (SPEC §4.4 item 1).
+- FEE mapping (SPEC §4.4 item 4).
+- DEPOSIT/WITHDRAWAL mapping (SPEC §4.4 item 5).
+- Transfer representation: linking versus `kind: "funds_movement"` (SPEC §4.3). `kind` is read-only per the spec, so linking is the only viable option. Still open.
+
+## TESTING
+
+Required unit and integration test scope is defined in SPEC §7.6. Follow that section rather than inferring scope from this file.

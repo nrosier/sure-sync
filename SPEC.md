@@ -1,0 +1,202 @@
+# Project Specification: `sure-sync` (Actual Budget & Wealthfolio → Sure Sync Daemon)
+
+## 1. Overview & Goal
+Build a standalone, idempotent, crash-safe synchronization daemon in **Go** (`sure-sync`) that reads financial data from **Actual Budget** and **Wealthfolio** (the canonical sources of truth) and pushes all accounts, categories, tags, transactions (including splits and transfers), investment trades, fees, dividends, and taxes into a self-hosted **Sure** (`we-promise/sure`) instance via its REST API (`v1`).
+
+Sure acts strictly as a read-only consolidated net-worth and reporting dashboard; data flows strictly **one-way**:
+- `Actual Budget` → `Sure` (Banking, cashflow, categories, tags, splits, transfers)
+- `Wealthfolio` → `Sure` (Investment accounts, buy/sell trades with execution fees, dividends, interest, withholding taxes/TOB, standalone custody fees, and deposits/withdrawals)
+
+---
+
+## 2. Tech Stack & Constraints
+- **Language:** Go 1.23+
+- **Financial Math:** Use `github.com/shopspring/decimal` exclusively for all monetary quantities, share counts, unit prices, and fees. Never use `float64` for financial amounts.
+- **SQLite Driver:** Use pure-Go `modernc.org/sqlite` (no CGO) so the binary cross-compiles cleanly to static Linux/macOS binaries and minimal `scratch` / `distroless` Docker images.
+- **Configuration:** Support environment variables and/or a YAML config file (`config.yaml`), plus CLI flags (`--once`, `--dry-run`, `--full-resync`, `--config`).
+- **Scheduling:** Support both one-shot execution (`--once` for cron/systemd) and built-in daemon mode (`SYNC_INTERVAL`, e.g., `1h` or cron expression).
+- **Logging:** Structured JSON or clean human-readable logging using standard library `log/slog`.
+
+---
+
+## 3. Data Sources & Ingestion Strategy
+
+### 3.1 Actual Budget Reader
+Actual Budget stores data as CRDTs on its sync server and caches an unencrypted SQLite database (`db.sqlite`) locally when accessed via the official CLI/API. Support reading Actual Budget via **configurable adapter** (preferring direct SQLite read of a synced local cache, or shelling out to `@actual-app/cli` / `@actual-app/api` node helper if configured):
+- **Accounts (`accounts`):** `id`, `name`, `offbudget`, `closed`, `tombstone`.
+- **Categories (`categories` & `category_groups`):** 2-level hierarchy (`Category Group` → `Category`), filtering `tombstone = 0`.
+- **Transactions (`transactions`):**
+  - Filter out deleted rows (`tombstone = 1`).
+  - Handle **Split Transactions**: Identify parent rows (`is_parent = 1`) and link child rows (`parent_id = parent.id`).
+  - Handle **Transfers**: Identify paired transfer rows via `transfer_id` / `transferred_id`.
+  - Parse `#tags` from transaction `notes`.
+  - Convert Actual's integer cents (e.g., `-7550` = `-75.50`) using `decimal.New(amount, -2)`.
+
+### 3.2 Wealthfolio Reader
+Read directly from Wealthfolio's local SQLite database (`app.db` in read-only mode `mode=ro&_busy_timeout=5000`):
+- **Accounts (`accounts`):** `id`, `name`, `currency`, `account_type`, `is_active`.
+- **Assets / Securities (`assets`):** `id`, `symbol`, `name`, `asset_type`, `currency` (map Yahoo-compatible symbols like `TICK.A`, `TICK.D`).
+- **Activities (`activities`):**
+  - `BUY` / `SELL`: `id`, `account_id`, `asset_id`, `activity_date`, `quantity`, `unit_price`, `fee`, `currency`, `notes`.
+  - `DIVIDEND` / `INTEREST`: `id`, `account_id`, `asset_id`, `activity_date`, `amount` (or `quantity * unit_price`), `fee`, `currency`, `notes`.
+  - `TAX` (Withholding tax / Belgian TOB): `id`, `account_id`, `asset_id`, `activity_date`, `fee` / `amount`, `currency`, `notes`.
+  - `FEE` (Standalone account/custody fees): `id`, `account_id`, `activity_date`, `fee` / `amount`, `currency`, `notes`.
+  - `DEPOSIT` / `WITHDRAWAL` / `TRANSFER_IN` / `TRANSFER_OUT`: `id`, `account_id`, `activity_date`, `amount`, `currency`, `notes`.
+
+---
+
+## 4. Target API: Sure REST API (`v1`) Mapping Rules
+
+Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API_KEY>` header (F1). Reference Sure's OpenAPI spec (`/docs/api/openapi.yaml`) for exact payload schemas.
+
+### 4.1 Accounts
+- Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping (`account_map` in `config.yaml`) only. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4).
+- **Important:** Each account is anchored at a chosen date, and only transactions on or after that date are synced (D1). Setting the anchor balance via API is OPEN (F4; `POST /api/v1/valuations` is unread).
+
+### 4.2 Categories & Tags (Actual Budget → Sure)
+- **Categories (`GET /api/v1/categories`, `POST /api/v1/categories`):**
+  - First sync Actual's `category_groups` as top-level Sure categories (`parent_id: null`).
+  - Next sync Actual's `categories` as child Sure categories (`parent_id: <sure_group_id>`).
+  - Deduplicate by name if a matching category already exists in Sure before creating.
+- **Tags (`GET /api/v1/tags`, `POST /api/v1/tags`):**
+  - Extract `#tag` tokens from Actual transaction notes, resolve existing Sure tags by case-insensitive name, or create new ones, and attach `tag_ids` to the Sure transaction.
+
+### 4.3 Transactions, Splits & Transfers (Actual Budget → Sure)
+- **Sign & Nature Convention:**
+  - Actual amount `< 0` (outflow) → Sure `amount: abs(amount)`, `nature: "expense"`.
+  - Actual amount `> 0` (inflow) → Sure `amount: amount`, `nature: "income"`.
+  - Actual amount `== 0` → Skip unless it is a parent split transaction whose children sum to non-zero.
+- **Standard Transactions (`POST /api/v1/transactions`, `PATCH /api/v1/transactions/{id}`, `DELETE /api/v1/transactions/{id}`):**
+  - Map `date`, `amount`, `nature`, `name` (payee name), `notes`, `category_id`, `tag_ids`, and `account_id`.
+- **Split Transactions (`POST /api/v1/transactions/{id}/split`):**
+  - Create the parent transaction first with the total net amount.
+  - Call `/api/v1/transactions/{sure_parent_id}/split` passing the child splits (`amount`, `category_id`, `notes`).
+  - Track parent and child split state so edits to any child line item trigger an update/re-split cleanly.
+- **Transfers:**
+  - When both sides of an Actual transfer (`transfer_id`) exist in synced accounts, link them as a transfer in Sure (or mark with `kind: "funds_movement"`) so Sure does not double-count internal transfers as income and expense.
+  - If only one side is in a synced account (e.g., transfer to an external un-synced account), treat it as a standard `income` or `expense`.
+
+### 4.4 Investments, Trades, Fees, Dividends & Taxes (Wealthfolio → Sure)
+Map Wealthfolio activities into Sure's polymorphic investment ledger:
+
+1. **`BUY` / `SELL` → `POST /api/v1/trades`:**
+   - Fields: `account_id`, `date`, `ticker` (or `manual_ticker` if asset is unlisted/custom), `qty` (positive `qty`; a sell is `type: "sell"`), `price` (`unit_price`), `currency`, `fee` (execution commission), `notes`. Verify `notes` is accepted on trades; not seen in the trade schema reviewed.
+   - **Gotcha:** Do **not** send `category_id` on `POST /api/v1/trades` (Sure's trade endpoint rejects or errors on category IDs).
+2. **`DIVIDEND` / `INTEREST` → `POST /api/v1/trades`:**
+   - Use `type: "dividend"` or `type: "interest"` on `POST /api/v1/trades` instead of a categorized transaction (D3). Do not send `category_id`; trade POST does not accept it, so these are not mapped to a category.
+   - If a Wealthfolio dividend entry has an attached withholding tax (`fee > 0`), emit a paired expense entry for the tax portion (see item 3; a categorized expense transaction per D2) and record the gross dividend so tax drag is visible in Sure.
+3. **`TAX` (Withholding Tax / TOB) → `POST /api/v1/transactions`:**
+   - Record as a cash outflow on the investment account: `nature: "expense"`, `amount: abs(tax_amount)`, `category_id` mapped to a configurable `"Investment Taxes"` category (D2), and descriptive `notes` (e.g., `"Withholding Tax - TICK.D"` or `"TOB - TICK.A"`).
+   - OPEN: needs a live check that `POST /api/v1/transactions` accepts this on an investment account.
+4. **`FEE` (Account / Custody Fee) → `POST /api/v1/transactions`:**
+   - Standalone account fees not attached to a trade go as `nature: "expense"`, `investment_activity_label: "Fee"`, `category_id` mapped to `"Investment Fees"`.
+   - OPEN: `POST /api/v1/transactions` does not accept `investment_activity_label` (see F3 and item 3), so this mapping needs a decision. The native option is trade type `fee`.
+5. **`DEPOSIT` / `WITHDRAWAL` → `POST /api/v1/transactions`:**
+   - Record with `kind: "investment_contribution"` (or link as a transfer if matched with an Actual Budget bank transfer) so Sure separates capital inflows from portfolio returns.
+   - OPEN: `kind` is read-only in responses and cannot be set on write. The native option is trade types `deposit` and `withdrawal`.
+
+---
+
+## 5. Idempotency & State Management (`sync_state.db`)
+
+Sure dedupes transactions on POST via `external_id`, but PATCH/DELETE need Sure's UUID and trades have no external ID. So `sure-sync` must keep its own local SQLite state database (`STATE_DB_PATH`, default `./data/sync_state.db`) for update and delete targets and trade dedup.
+
+### Schema
+```sql
+CREATE TABLE IF NOT EXISTS sync_entities (
+    source TEXT NOT NULL,              -- 'actual' | 'wealthfolio'
+    entity_type TEXT NOT NULL,         -- 'account' | 'category' | 'tag' | 'transaction' | 'trade'
+    source_id TEXT NOT NULL,           -- UUID/ID from Actual or Wealthfolio
+    sure_id TEXT NOT NULL,             -- Returned ID from Sure API
+    payload_hash TEXT NOT NULL,        -- SHA-256 of canonical normalized payload
+    is_deleted INTEGER NOT NULL DEFAULT 0,
+    last_synced_at DATETIME NOT NULL,
+    PRIMARY KEY (source, entity_type, source_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at DATETIME NOT NULL,
+    finished_at DATETIME,
+    status TEXT NOT NULL,              -- 'running' | 'success' | 'partial_error' | 'failed'
+    created_count INTEGER DEFAULT 0,
+    updated_count INTEGER DEFAULT 0,
+    deleted_count INTEGER DEFAULT 0,
+    error_message TEXT
+);
+
+```
+
+### Sync Reconciliation Algorithm (Executed in Strict Dependency Order)
+
+1. **Accounts** (Actual + Wealthfolio)
+2. **Categories** (Actual groups first, then child categories; plus default investment categories for Dividends, Taxes, Fees)
+3. **Tags** (Extracted from Actual notes)
+4. **Actual Budget Transactions** (Standard transactions first, then split parents + child splits, then transfer linking)
+5. **Wealthfolio Activities** (Chronological order by `activity_date` so buys precede sells for accurate cost basis in Sure)
+
+For each item:
+
+* Compute deterministic `payload_hash` (SHA-256 over canonical JSON of all mapped fields).
+* **Case A — Not in `sync_entities`:** Call `POST` on Sure API → insert row into `sync_entities`.
+* **Case B — Exists in `sync_entities`, `is_deleted = 0`, hash unchanged:** Skip (no API call).
+* **Case C — Exists in `sync_entities`, `is_deleted = 0`, hash changed:** Call `PATCH`/`PUT` on Sure API → update `payload_hash` and `last_synced_at`.
+* **Case D — Marked `tombstone = 1` or removed from source (`is_deleted = 0` locally):** Call `DELETE` on Sure API → set `is_deleted = 1` in `sync_entities`.
+
+---
+
+## 6. Project Directory Structure
+
+```text
+sure-sync/
+├── cmd/
+│   └── sure-sync/
+│       └── main.go                 # CLI flags, subcommands (run, status, accounts), config loader, signal handling, scheduler loop
+├── internal/
+│   ├── config/
+│   │   └── config.go               # YAML + Env config parsing & validation
+│   ├── domain/
+│   │   └── models.go               # Canonical normalized domain models (Account, Category, Tx, Trade)
+│   ├── actual/
+│   │   ├── reader.go               # Interface for Actual Budget data source
+│   │   ├── sqlite_reader.go        # Direct read-only SQLite reader for Actual db.sqlite
+│   │   └── cli_reader.go           # Optional wrapper around @actual-app/cli / node script
+│   ├── wealthfolio/
+│   │   └── sqlite_reader.go        # Read-only SQLite reader for Wealthfolio app.db
+│   ├── sure/
+│   │   ├── client.go               # HTTP client with retries, rate-limit backoff (429), auth
+│   │   ├── types.go                # Sure REST API request/response DTOs
+│   │   └── mapper.go               # Domain -> Sure DTO mapping (sign flips, split logic, trade mapping)
+│   ├── state/
+│   │   └── store.go                # SQLite sync_state.db repository & SHA-256 hashing
+│   └── syncer/
+│       └── engine.go               # Orchestrates ordered reconciliation, dry-run diffing, metrics
+├── config.example.yaml
+├── Dockerfile                      # Multi-stage build -> distroless/static non-root image
+├── go.mod
+└── README.md
+
+```
+
+---
+
+## 7. Non-Functional Requirements & Edge Cases
+
+1. **Dry-Run Mode (`--dry-run`):** Executes full source reads, normalization, and hash diffs against `sync_state.db`, logging every `CREATE`, `UPDATE`, and `DELETE` operation that *would* occur without mutating Sure or `sync_state.db`.
+2. **Rate Limiting & Retries:** Implement exponential backoff on HTTP `429` and `5xx` responses from Sure, with configurable request pacing (`RATE_LIMIT_RPS`, default `5` req/s) so bulk historical imports (10,000+ transactions) don't overwhelm the Sure Ruby/Rails server.
+3. **Database Locking Safety:** Always open Actual Budget's `db.sqlite` and Wealthfolio's `app.db` with `?mode=ro&_busy_timeout=5000` (and optionally copy to a temp snapshot before reading) so `sure-sync` never locks or corrupts active databases.
+4. **Account & Category Allow/Deny Lists:** Support `exclude_accounts` and `exclude_categories` in `config.yaml` (e.g., to prevent double-counting if an investment account is tracked in both Actual as an off-budget balance and in Wealthfolio with full trades).
+5. **Reconciliation Summary & Post-Sync Hook:** At the end of each run, log counts (`created`, `updated`, `deleted`, `skipped`, `errors`) and optionally trigger Sure's household balance recalculation endpoint if new historical backdated entries were inserted.
+6. **Testing:**
+* Unit tests for sign inversion, split transaction assembly, tag extraction, SHA-256 determinism, and Wealthfolio `BUY`/`SELL`/`DIVIDEND`/`TAX`/`FEE` mapping.
+* Integration tests using an in-memory SQLite fixture for Actual & Wealthfolio paired with an `httptest.Server` mock of Sure's `v1` API verifying full idempotency across two consecutive runs.
+
+---
+
+## 8. Implementation Milestones for the Coding Agent
+
+1. **Milestone 1 — Scaffolding & State Store:** Set up Go module, `config.go`, `domain/models.go`, and `state/store.go` (`sync_state.db` schema + SHA-256 hash helpers).
+2. **Milestone 2 — Sure API Client:** Implement `internal/sure/client.go` and `types.go` covering accounts, categories, tags, transactions, splits, and trades, with retry/backoff and `--dry-run` wrapper.
+3. **Milestone 3 — Wealthfolio Reader & Sync:** Implement `wealthfolio/sqlite_reader.go` and mapping for `BUY`, `SELL`, `DIVIDEND`, `INTEREST`, `TAX`, `FEE`, and `DEPOSIT`/`WITHDRAWAL`.
+4. **Milestone 4 — Actual Budget Reader & Sync:** Implement `actual/sqlite_reader.go` (categories, tags, transactions, splits, transfers) and integrate into `syncer/engine.go`.
+5. **Milestone 5 — CLI, Scheduler, Docker & Tests:** Wire up `--once`, `--dry-run`, daemon loop, `status` and `accounts` subcommands (D5), `Dockerfile`, `config.example.yaml`, and end-to-end idempotency tests.
