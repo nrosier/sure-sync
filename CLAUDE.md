@@ -62,12 +62,15 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Bank-to-bank transfers need both legs, each with transfer_account_id pointing at the other; a single leg records no link (SPEC §4.3).
 - Bank-to-bank transfers are one unit: delete or update both Sure legs together. Deleting one leg leaves an unlinked double-counted transaction (SPEC §4.3, §5).
 - Wealthfolio DEPOSIT and WITHDRAWAL map to native deposit and withdrawal trades on the investment account (SPEC §4.4 item 5).
+- Every transaction and trade sends an explicit `currency`; sure-sync never converts and never relies on Sure's default (SPEC §4.5).
 
 ## OPEN ITEMS
 
 Sure's OpenAPI spec (`/docs/api/openapi.yaml`) lives in the Sure project, not this repo, and is the authority for payload shapes. The items below are open. Check each item against that spec before implementing the related code:
 
 Pending transfer: not seen to become confirmed within 37 seconds (SPEC §4.3).
+
+Sure's reports: how USD balances convert to the family currency; not tested (SPEC §4.5).
 
 ## TESTING
 

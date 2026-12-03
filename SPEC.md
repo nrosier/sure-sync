@@ -33,6 +33,8 @@ Actual Budget is read through the official `@actual-app/api` Node client, which 
   - Parse `#tags` from transaction `notes`.
   - Convert Actual's integer cents (e.g., `-7550` = `-75.50`) using `decimal.New(amount, -2)`. Verified: amounts arrive as integers (S4). Verified: all 1445 amounts are integers.
 
+Actual Budget stores amounts in the budget currency; each account's currency is read from the API (to-verify whether Actual exposes a per-account currency).
+
 ### 3.2 Wealthfolio Reader
 Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) using a read-only personal access token (`WF_MCP_TOKEN`). Only read tools are called. The client allowlists read tools by name, because the server also exposes write-capable tools such as `prepare_budget_change` and `create_categorization_rule` (S2, S3). Live-verified: initialize returns 200 and a session id (S4). The `app.db` direct read is dropped. The activity read is `search_activities` (read-only per its `readOnlyHint` annotation). It takes camelCase optional arguments `accountId`, `activityType`, `dateFrom`, `dateTo`, `symbol`, `query`, `needsReview`, `page`, and `pageSize`. Paging is 1-based (page 1 returns rows). Page size is clamped to 200 on the server (verified). Page 0 is valid but returns the same rows as page 1. The result is `structuredContent.activities` with `totalRowCount` and `totalPages`. Decision: the sync pages through all results (page 1 to `totalPages`, with `pageSize` set as high as the server allows; the server's maximum is 200 (verified)).
 - **Income summary (`get_income`):** The Wealthfolio `get_income` tool returns totalIncome and a byType breakdown (verified, F5). It is read-only and optional for sync.
@@ -45,6 +47,8 @@ Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) 
   - `FEE` (Standalone account/custody fees): `id`, `account_id`, `activity_date`, `fee` / `amount`, `currency`, `notes`.
   - `DEPOSIT` / `WITHDRAWAL` / `TRANSFER_IN` / `TRANSFER_OUT`: `id`, `account_id`, `activity_date`, `amount`, `currency`, `notes`.
   - DEPOSIT and WITHDRAWAL rows have no `symbol` (verified on all rows), so they map to cash flows, not to a security (F4).
+
+Each activity's `currency` field is authoritative for its amount (verified: 42 USD, 11 EUR, all matching their account).
 
 ---
 
@@ -98,6 +102,18 @@ Map Wealthfolio activities into Sure's polymorphic investment ledger:
 5. **`DEPOSIT` / `WITHDRAWAL` → `POST /api/v1/transactions`:**
    - Record with `kind: "investment_contribution"` (or link as a transfer if matched with an Actual Budget bank transfer) so Sure separates capital inflows from portfolio returns.
    - `kind` is read-only in responses and cannot be set on write. Decision: map DEPOSIT and WITHDRAWAL to Sure's native `deposit` and `withdrawal` trade types via POST /api/v1/trades on the investment account (user-approved). Sure stores them as transactions. No category, and no security, since Wealthfolio rows have no symbol.
+
+### 4.5 Currency
+
+sure-sync keeps every record in its own currency (user decision). Each transaction and trade is sent with its `currency` field set to the source currency, so Wealthfolio USD activities are stored as USD in Sure.
+
+Sure does not convert and records no exchange rate for these writes (verified, 2026-12-03). Balances and totals in Sure therefore mix currencies unless each currency is kept in its own account.
+
+The sync must always send `currency` explicitly. Do not rely on Sure's default, which the probe could not confirm (the default was EUR on EUR accounts; the account-versus-family question is untested).
+
+Balance-sheet totals convert to the family currency on read (spec: GET /api/v1/balance_sheet). That conversion is Sure's, not sure-sync's.
+
+Open: how Sure converts USD balances in reports; not tested.
 
 ---
 
