@@ -1,0 +1,193 @@
+package syncer
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"sure-sync/internal/domain"
+	"sure-sync/internal/state"
+	"sure-sync/internal/sure"
+)
+
+// entityTransaction is the entity type for standard transactions in
+// sync_entities (SPEC §5).
+const entityTransaction = "transaction"
+
+// syncStandardTransactions reconciles standard transactions against Sure (SPEC
+// §4.3, §5). Only rows dated after StartDate are synced; rows on or before it
+// are skipped and never deleted. Split parents, split children, and transfer
+// legs are deferred to a later stage and are never written here. A deletion
+// pass follows the create and update pass. Item errors are counted with
+// itemError and never stop the run.
+func syncStandardTransactions(ctx context.Context, rs *runState) error {
+	currencies := accountCurrencies(rs.accounts)
+
+	// present holds every source id in the current export, including skipped and
+	// deferred rows. A stored row whose id is present is never deleted.
+	present := make(map[string]bool, len(rs.transactions))
+	for _, t := range rs.transactions {
+		present[t.SourceID] = true
+	}
+
+	for _, t := range rs.transactions {
+		if !isStandardTransaction(t) || !afterStartDate(t.Date, rs.deps.StartDate) {
+			continue
+		}
+		if rs.accountSkipped(t.AccountSourceID) {
+			continue
+		}
+		if err := syncOneTransaction(ctx, rs, t, currencies); err != nil {
+			logItemError(entityTransaction)
+			rs.itemError()
+		}
+	}
+
+	syncDeletedTransactions(ctx, rs, present)
+	return nil
+}
+
+// isStandardTransaction reports whether a row is a plain transaction: not a
+// split parent, not a split child, and not one leg of a linked transfer.
+func isStandardTransaction(t domain.Transaction) bool {
+	return !t.IsSplitParent && t.ParentSourceID == "" && t.TransferPairID == ""
+}
+
+// afterStartDate reports whether a YYYY-MM-DD date is strictly after start. The
+// start date itself is covered by the starting-balance valuation.
+func afterStartDate(date, start string) bool {
+	return date > start
+}
+
+// accountCurrencies maps each Actual account id to its currency. The Actual
+// transaction export carries no currency, so the account's currency is used.
+func accountCurrencies(accounts []domain.Account) map[string]string {
+	out := make(map[string]string, len(accounts))
+	for _, a := range accounts {
+		out[a.SourceID] = a.Currency
+	}
+	return out
+}
+
+// syncOneTransaction applies cases A to C to one standard transaction. A row
+// missing from sync_entities, or tombstoned there, is created. A row with an
+// unchanged payload hash is skipped. A changed hash is patched.
+func syncOneTransaction(ctx context.Context, rs *runState, t domain.Transaction, currencies map[string]string) error {
+	if t.Currency == "" {
+		t.Currency = currencies[t.AccountSourceID]
+	}
+	req, err := sure.MapTransaction(t, rs.resolver)
+	if err != nil {
+		return err
+	}
+	hash, err := sure.Hash(req)
+	if err != nil {
+		return err
+	}
+	stored, found, err := rs.deps.Store.GetEntity(sourceActual, entityTransaction, t.SourceID)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case !found || stored.IsDeleted:
+		return createTransaction(ctx, rs, t.SourceID, req, hash)
+	case stored.PayloadHash == hash:
+		return nil
+	default:
+		return updateTransaction(ctx, rs, t.SourceID, stored.SureID, req, hash)
+	}
+}
+
+// createTransaction sends the create request and records the new Sure id. State
+// is written only after Sure accepts the request.
+func createTransaction(ctx context.Context, rs *runState, sourceID string, req sure.TransactionRequest, hash string) error {
+	if !rs.writeOK() {
+		rs.sum.Created++
+		return nil
+	}
+	created, err := rs.deps.Sure.CreateTransaction(ctx, req)
+	if err != nil {
+		return err
+	}
+	if created == nil || created.ID == "" {
+		return errors.New("sure returned a transaction without an id")
+	}
+	rs.sum.Created++
+	return rs.deps.Store.UpsertEntity(state.Entity{
+		Source:       sourceActual,
+		EntityType:   entityTransaction,
+		SourceID:     sourceID,
+		SureID:       created.ID,
+		PayloadHash:  hash,
+		LastSyncedAt: time.Now().UTC(),
+	})
+}
+
+// updateTransaction patches the stored Sure transaction. The patch body never
+// carries external_id: it is set only on create. State is written only after
+// Sure accepts the patch.
+func updateTransaction(ctx context.Context, rs *runState, sourceID, sureID string, req sure.TransactionRequest, hash string) error {
+	if !rs.writeOK() {
+		rs.sum.Updated++
+		return nil
+	}
+	patch := req
+	patch.ExternalID = ""
+	if _, err := rs.deps.Sure.UpdateTransaction(ctx, sureID, patch); err != nil {
+		return err
+	}
+	rs.sum.Updated++
+	return rs.deps.Store.UpsertEntity(state.Entity{
+		Source:       sourceActual,
+		EntityType:   entityTransaction,
+		SourceID:     sourceID,
+		SureID:       sureID,
+		PayloadHash:  hash,
+		LastSyncedAt: time.Now().UTC(),
+	})
+}
+
+// syncDeletedTransactions applies case D: a stored, non-deleted transaction
+// whose source id is absent from the export is deleted in Sure. A failed list
+// read deletes nothing.
+func syncDeletedTransactions(ctx context.Context, rs *runState, present map[string]bool) {
+	stored, err := rs.deps.Store.ListEntities(sourceActual, entityTransaction, false)
+	if err != nil {
+		logItemError(entityTransaction)
+		rs.itemError()
+		return
+	}
+	for _, e := range stored {
+		if present[e.SourceID] {
+			continue
+		}
+		if err := deleteTransaction(ctx, rs, e); err != nil {
+			logItemError(entityTransaction)
+			rs.itemError()
+		}
+	}
+}
+
+// deleteTransaction deletes the stored Sure transaction and marks it deleted
+// locally. A 404 means Sure already has no such transaction, so it counts as
+// done. Any other failure writes no state.
+func deleteTransaction(ctx context.Context, rs *runState, e state.Entity) error {
+	logRemoved(entityTransaction)
+	if !rs.writeOK() {
+		rs.sum.Deleted++
+		return nil
+	}
+	if err := rs.deps.Sure.DeleteTransaction(ctx, e.SureID); err != nil && !isNotFound(err) {
+		return err
+	}
+	rs.sum.Deleted++
+	return rs.deps.Store.MarkDeleted(sourceActual, entityTransaction, e.SourceID, time.Now().UTC())
+}
+
+// isNotFound reports whether err is a Sure API 404.
+func isNotFound(err error) bool {
+	var apiErr *sure.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
+}

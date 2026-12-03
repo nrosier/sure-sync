@@ -98,8 +98,7 @@ func defaultStages() []stage {
 		{name: "categories", run: syncCategories},
 		{name: "tags", run: syncTags},
 		{name: "valuations", run: syncValuations},
-		// engine-T7 fills standard transactions and deletions.
-		{name: "transactions", run: noopStage},
+		{name: "transactions", run: syncStandardTransactions},
 		// engine-T8 fills split parents and transfer pairs.
 		{name: "split_parents", run: noopStage},
 		{name: "transfer_pairs", run: noopStage},
