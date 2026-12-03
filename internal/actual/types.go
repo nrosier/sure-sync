@@ -1,6 +1,10 @@
 package actual
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
 
 // Export is the validated content of the JSON file written by
 // tools/actual-helper/export.mjs. Amounts are integer cents.
@@ -24,6 +28,44 @@ type Preferences struct {
 	CurrencySymbolPosition              string `json:"currencySymbolPosition,omitempty"`
 	CurrencySpaceBetweenAmountAndSymbol bool   `json:"currencySpaceBetweenAmountAndSymbol,omitempty"`
 	DateFormat                          string `json:"dateFormat,omitempty"`
+}
+
+// UnmarshalJSON decodes Preferences. The spacing key is accepted as a JSON
+// bool, or as a string "true", "false", "1", or "0" (case-insensitive), since
+// the budget reports it as a string. Null or absent leaves it false. Any other
+// value is an error that names only the field.
+func (p *Preferences) UnmarshalJSON(data []byte) error {
+	type plain Preferences
+	aux := struct {
+		*plain
+		Spacing json.RawMessage `json:"currencySpaceBetweenAmountAndSymbol,omitempty"`
+	}{plain: (*plain)(p)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	p.CurrencySpaceBetweenAmountAndSymbol = false
+	if len(aux.Spacing) == 0 || string(aux.Spacing) == "null" {
+		return nil
+	}
+	const field = "currencySpaceBetweenAmountAndSymbol"
+	var b bool
+	if err := json.Unmarshal(aux.Spacing, &b); err == nil {
+		p.CurrencySpaceBetweenAmountAndSymbol = b
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(aux.Spacing, &s); err != nil {
+		return fmt.Errorf("preferences: %s is not a bool or string", field)
+	}
+	switch strings.ToLower(s) {
+	case "true", "1":
+		p.CurrencySpaceBetweenAmountAndSymbol = true
+	case "false", "0":
+		p.CurrencySpaceBetweenAmountAndSymbol = false
+	default:
+		return fmt.Errorf("preferences: %s has an unrecognised value", field)
+	}
+	return nil
 }
 
 // Account is one Actual Budget account as returned by getAccounts.
