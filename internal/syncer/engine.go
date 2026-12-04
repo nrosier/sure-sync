@@ -82,8 +82,14 @@ type Deps struct {
 	// or names (SPEC §7.4).
 	ExcludeAccounts   []string
 	ExcludeCategories []string
-	// StartDate is the first day to sync, YYYY-MM-DD (SPEC §7.7).
+	// StartDate is the anchor date, YYYY-MM-DD: each account's starting
+	// valuation is dated here and set to the Actual balance on this day (SPEC
+	// §4.1, §7.7).
 	StartDate string
+	// HistoryStartDate is the first day whose transactions and Wealthfolio
+	// activities sync, YYYY-MM-DD. Empty selects StartDate. It never changes
+	// the anchor date or amount. See inSyncWindow.
+	HistoryStartDate string
 
 	// WFReader reads Wealthfolio activities. A nil WFReader disables the
 	// Wealthfolio stage.

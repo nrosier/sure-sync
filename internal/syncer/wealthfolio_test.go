@@ -709,3 +709,35 @@ func TestWF_NilReaderDisablesStage(t *testing.T) {
 		t.Errorf("sure writes = %d, want 0 (stage disabled)", n)
 	}
 }
+
+// A matched transfer inside the wider history window (both legs in 2025)
+// syncs as one pair when history_start_date is 2025-01-01, and is skipped when
+// history equals start_date. A pair whose Actual leg is before history is
+// skipped in both cases.
+func TestWF_MatchedPairInsideHistoryWindow(t *testing.T) {
+	for _, c := range []struct {
+		history string
+		want    int
+	}{{"", 0}, {"2025-01-01", 2}} {
+		st := newWFStore()
+		fs := newWFSure()
+		bank := txRow("bank-1", "acc-bank", -50000, "2025-07-29")
+		old := txRow("bank-old", "acc-bank", -30000, "2024-12-31")
+		deps := wfDeps(fs, st, wfExport(bank, old),
+			wfTransfer("t-1", "wf-inv", "TRANSFER_IN", "2025-07-30", "500"),
+			wfTransfer("t-old", "wf-inv", "TRANSFER_IN", "2025-01-01", "300"),
+		)
+		deps.HistoryStartDate = c.history
+		runWF(t, deps, false)
+		if len(fs.txCreates) != c.want {
+			t.Fatalf("history %q: creates = %d, want %d", c.history, len(fs.txCreates), c.want)
+		}
+		_, ok, _ := st.GetPair(sourceWealthfolio, "t-1")
+		if ok != (c.want == 2) {
+			t.Fatalf("history %q: pair stored = %v", c.history, ok)
+		}
+		if _, ok, _ := st.GetPair(sourceWealthfolio, "t-old"); ok {
+			t.Fatalf("history %q: pair with a pre-history Actual leg was stored", c.history)
+		}
+	}
+}

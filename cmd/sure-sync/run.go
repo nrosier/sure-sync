@@ -241,6 +241,7 @@ func buildDeps(
 		ExcludeAccounts:   cfg.ExcludeAccounts,
 		ExcludeCategories: cfg.ExcludeCategories,
 		StartDate:         cfg.StartDate,
+		HistoryStartDate:  cfg.HistoryStartDate,
 		BackupDir:         defaultBackupDir(cfg),
 	}
 	return deps, store.Close, nil
@@ -252,9 +253,13 @@ func defaultBackupDir(cfg config.Config) string {
 	return filepath.Join(filepath.Dir(cfg.StateDBPath), "backups")
 }
 
-// helperReaderBuilder is the production reader builder.
+// helperReaderBuilder is the production reader builder. It exports the full
+// Actual history (the helper's default start), never from start_date or
+// history_start_date: the starting valuation is the balance on start_date, so
+// it must sum every row on or before it (SPEC §4.1, §7.7). The engine applies
+// the history window when it syncs rows.
 func helperReaderBuilder(repoRoot string, cfg config.Config) (syncer.Reader, error) {
-	r, err := actual.NewHelperReader(repoRoot, cfg.Actual, actual.WithStartDate(cfg.StartDate))
+	r, err := actual.NewHelperReader(repoRoot, cfg.Actual)
 	if err != nil {
 		return nil, err
 	}

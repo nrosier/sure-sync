@@ -118,7 +118,7 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 	var accounts, cashAccounts []string
 	seen, seenCash := map[string]bool{}, map[string]bool{}
 	for _, it := range items {
-		if it.trade == nil || !afterStartDate(it.date, rs.deps.StartDate) || rs.wf.unmapped[it.trade.AccountSourceID] {
+		if it.trade == nil || !rs.inSyncWindow(it.date) || rs.wf.unmapped[it.trade.AccountSourceID] {
 			continue
 		}
 		id := rs.wf.resolver.Accounts[it.trade.AccountSourceID]
@@ -166,7 +166,7 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 	// live state row). A trade that fails to map simply reserves nothing.
 	var pending []sure.TradeRequest
 	for _, it := range items {
-		if it.trade == nil || live[it.trade.SourceID] || !afterStartDate(it.date, rs.deps.StartDate) || rs.wf.unmapped[it.trade.AccountSourceID] {
+		if it.trade == nil || live[it.trade.SourceID] || !rs.inSyncWindow(it.date) || rs.wf.unmapped[it.trade.AccountSourceID] {
 			continue
 		}
 		if req, err := sure.MapTrade(*it.trade, rs.wf.resolver); err == nil {
