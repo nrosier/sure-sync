@@ -15,8 +15,7 @@ package sure
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
+	"strings"
 
 	"github.com/shopspring/decimal"
 )
@@ -89,41 +88,48 @@ type tagEnvelope struct {
 }
 
 // Transaction is a Sure transaction as returned by the API. The Parent field
-// is set on split children (shape assumed).
+// is set on split children (shape assumed). ExternalID and Account are read by
+// the deposit and withdrawal guard.
 type Transaction struct {
 	ID   string `json:"id"`
 	Date string `json:"date"`
 	// Exact value from amount_decimal; amount is display-rounded and must not be used for comparison (SPEC §5, user decision).
-	Amount   decimal.Decimal `json:"-"`
-	Currency string          `json:"currency"`
-	Nature   string          `json:"nature"`
-	Name     string          `json:"name"`
-	Notes    string          `json:"notes"`
-	Category *Ref            `json:"category"`
-	Tags     []Ref           `json:"tags"`
-	Excluded bool            `json:"excluded"`
-	Transfer *Ref            `json:"transfer"`
-	Parent   *Ref            `json:"parent"`
+	Amount     decimal.Decimal `json:"-"`
+	Currency   string          `json:"currency"`
+	Nature     string          `json:"nature"`
+	Name       string          `json:"name"`
+	Notes      string          `json:"notes"`
+	Category   *Ref            `json:"category"`
+	Tags       []Ref           `json:"tags"`
+	Excluded   bool            `json:"excluded"`
+	Transfer   *Ref            `json:"transfer"`
+	Parent     *Ref            `json:"parent"`
+	ExternalID string          `json:"external_id,omitempty"`
+	Account    *Ref            `json:"account,omitempty"`
+	// Classification is Sure's own income or expense label. It is a field of
+	// its own and is not derived from the amount sign.
+	Classification string `json:"classification,omitempty"`
 }
 
 // UnmarshalJSON decodes a Transaction and sets Amount from amount_decimal. The
 // display amount field is ignored. A response without amount_decimal is an
-// error, so the sync never compares against a rounded value.
+// error, so the sync never compares against a rounded value. Errors name the
+// field, never the value.
 func (t *Transaction) UnmarshalJSON(b []byte) error {
 	type plain Transaction
 	var aux struct {
 		plain
-		AmountDecimal *string `json:"amount_decimal"`
+		AmountDecimal json.RawMessage `json:"amount_decimal"`
 	}
 	if err := json.Unmarshal(b, &aux); err != nil {
 		return err
 	}
-	if aux.AmountDecimal == nil {
-		return errors.New("sure: transaction response has no amount_decimal")
+	if !present(aux.AmountDecimal) {
+		return &DecodeError{Field: "transaction.amount_decimal", Reason: "is missing"}
 	}
-	amount, err := decimal.NewFromString(*aux.AmountDecimal)
+	amount, err := decodeDecimalField("transaction.amount_decimal", aux.AmountDecimal)
 	if err != nil {
-		return fmt.Errorf("sure: transaction amount_decimal is not a decimal: %w", err)
+		return err
 	}
 	*t = Transaction(aux.plain)
 	t.Amount = amount
@@ -191,9 +197,13 @@ type Split struct {
 	Children      []Transaction `json:"children"`
 }
 
-// Trade is a Sure investment trade as returned by the API. AccountID, Type and
-// Security are read by ListTrades; the spec's Trade schema (openapi.yaml line
-// 3223) does not list them, so they are optional on the wire.
+// Trade is a Sure investment trade as returned by the API. Sure returns money
+// as display strings with a currency sign ("$471.34") and qty as a plain
+// decimal; UnmarshalJSON parses both. Sure sends no "type" key: the activity is
+// in investment_activity_label ("Buy", "Sell", "Dividend", "Interest"), which
+// is lowercased into Type so it compares with the request type ("buy"). The
+// account is a nested object. Amount keeps the sign Sure returned and must
+// never be used to infer a trade direction (SPEC §4.4 item 2).
 type Trade struct {
 	ID        string          `json:"id"`
 	AccountID string          `json:"account_id"`
@@ -207,19 +217,70 @@ type Trade struct {
 	Currency  string          `json:"currency"`
 }
 
+// UnmarshalJSON decodes a Trade. A machine field (qty_decimal, price_decimal,
+// amount_decimal, fee_decimal) is used when Sure sends it; otherwise the
+// display string is parsed. An absent or null money field is zero. A blank or
+// malformed value is a DecodeError that names the field.
+func (t *Trade) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		ID            string          `json:"id"`
+		AccountID     string          `json:"account_id"`
+		Account       *Ref            `json:"account"`
+		Date          string          `json:"date"`
+		Type          string          `json:"type"`
+		Label         string          `json:"investment_activity_label"`
+		Security      *TradeSecurity  `json:"security"`
+		Currency      string          `json:"currency"`
+		Qty           json.RawMessage `json:"qty"`
+		QtyDecimal    json.RawMessage `json:"qty_decimal"`
+		Price         json.RawMessage `json:"price"`
+		PriceDecimal  json.RawMessage `json:"price_decimal"`
+		Amount        json.RawMessage `json:"amount"`
+		AmountDecimal json.RawMessage `json:"amount_decimal"`
+		Fee           json.RawMessage `json:"fee"`
+		FeeDecimal    json.RawMessage `json:"fee_decimal"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	out := Trade{
+		ID: aux.ID, AccountID: aux.AccountID, Date: aux.Date, Security: aux.Security, Currency: aux.Currency,
+		Type: strings.ToLower(strings.TrimSpace(aux.Type)),
+	}
+	if out.AccountID == "" && aux.Account != nil {
+		out.AccountID = aux.Account.ID
+	}
+	if out.Type == "" {
+		out.Type = strings.ToLower(strings.TrimSpace(aux.Label))
+	}
+	fields := []struct {
+		dst          *decimal.Decimal
+		name         string
+		display, dec json.RawMessage
+	}{
+		{&out.Qty, "qty", aux.Qty, aux.QtyDecimal},
+		{&out.Price, "price", aux.Price, aux.PriceDecimal},
+		{&out.Amount, "amount", aux.Amount, aux.AmountDecimal},
+		{&out.Fee, "fee", aux.Fee, aux.FeeDecimal},
+	}
+	for _, f := range fields {
+		name, raw := "trade."+f.name, f.display
+		if present(f.dec) {
+			name, raw = "trade."+f.name+"_decimal", f.dec
+		}
+		d, err := decodeDecimalField(name, raw)
+		if err != nil {
+			return err
+		}
+		*f.dst = d
+	}
+	*t = out
+	return nil
+}
+
 // TradeSecurity is the security a trade refers to. Only the ticker is read.
 type TradeSecurity struct {
 	Ticker string `json:"ticker"`
-}
-
-// tradeListRow is one row of GET /api/v1/trades. It has no amount, qty, price,
-// fee, or notes fields, so those values are never decoded from a list response.
-type tradeListRow struct {
-	ID        string         `json:"id"`
-	AccountID string         `json:"account_id"`
-	Date      string         `json:"date"`
-	Type      string         `json:"type"`
-	Security  *TradeSecurity `json:"security"`
 }
 
 // TradeRequest is the body of POST /api/v1/trades.
@@ -249,11 +310,43 @@ type tradeEnvelope struct {
 	Trade tradePayload `json:"trade"`
 }
 
-// Valuation is a Sure account valuation as returned by the API.
+// Valuation is a Sure account valuation as returned by the API. Sure returns
+// amount as a display string with a currency sign ("€1,000.00");
+// UnmarshalJSON parses it.
 type Valuation struct {
 	ID     string          `json:"id"`
 	Date   string          `json:"date"`
 	Amount decimal.Decimal `json:"amount"`
+	Notes  string          `json:"notes,omitempty"`
+}
+
+// UnmarshalJSON decodes a Valuation. amount_decimal is used when Sure sends
+// it; otherwise the display amount is parsed. A blank or malformed value is a
+// DecodeError that names the field.
+func (v *Valuation) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		ID            string          `json:"id"`
+		Date          string          `json:"date"`
+		Notes         *string         `json:"notes"`
+		Amount        json.RawMessage `json:"amount"`
+		AmountDecimal json.RawMessage `json:"amount_decimal"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	name, raw := "valuation.amount", aux.Amount
+	if present(aux.AmountDecimal) {
+		name, raw = "valuation.amount_decimal", aux.AmountDecimal
+	}
+	amount, err := decodeDecimalField(name, raw)
+	if err != nil {
+		return err
+	}
+	*v = Valuation{ID: aux.ID, Date: aux.Date, Amount: amount}
+	if aux.Notes != nil {
+		v.Notes = *aux.Notes
+	}
+	return nil
 }
 
 // ValuationRequest is the input to CreateValuation. Upsert is sent as the

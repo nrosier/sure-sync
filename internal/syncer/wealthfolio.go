@@ -239,11 +239,11 @@ func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
 			if rs.wf.unmapped[it.trade.AccountSourceID] {
 				continue
 			}
-			if rs.wf.guard.isBlocked(rs.wf.resolver.Accounts[it.trade.AccountSourceID]) {
+			if rs.wf.guard.isBlocked(rs.wf.resolver.Accounts[it.trade.AccountSourceID], string(it.trade.Type)) {
 				continue
 			}
 			if err := syncOneTrade(ctx, rs, *it.trade); err != nil {
-				logItemError(entityTrade)
+				logItemError(entityTrade, err)
 				rs.itemError()
 			}
 			continue
@@ -252,7 +252,7 @@ func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
 			continue
 		}
 		if err := syncOneTax(ctx, rs, *it.tax); err != nil {
-			logItemError(entityTransaction)
+			logItemError(entityTransaction, err)
 			rs.itemError()
 		}
 	}
@@ -411,7 +411,7 @@ func taxCategory(ctx context.Context, rs *runState) (string, error) {
 		created, err := rs.deps.Sure.CreateCategory(ctx, sure.CategoryRequest{Name: name})
 		switch {
 		case err != nil:
-			rs.wf.taxErr = errors.New("create investment tax category failed")
+			rs.wf.taxErr = fmt.Errorf("create investment tax category failed: %w", err)
 			return "", rs.wf.taxErr
 		case created == nil || created.ID == "":
 			rs.wf.taxErr = errors.New("sure returned a category without an id")
@@ -437,7 +437,7 @@ func defaultCategoryResolver(name string, list []sure.Category) (string, bool) {
 func syncDeletedTrades(ctx context.Context, rs *runState, present map[string]bool) {
 	stored, err := rs.deps.Store.ListEntities(sourceWealthfolio, entityTrade, false)
 	if err != nil {
-		logItemError(entityTrade)
+		logItemError(entityTrade, err)
 		rs.itemError()
 		return
 	}
@@ -446,7 +446,7 @@ func syncDeletedTrades(ctx context.Context, rs *runState, present map[string]boo
 			continue
 		}
 		if err := deleteTrade(ctx, rs, e); err != nil {
-			logItemError(entityTrade)
+			logItemError(entityTrade, err)
 			rs.itemError()
 		}
 	}
@@ -472,7 +472,7 @@ func deleteTrade(ctx context.Context, rs *runState, e state.Entity) error {
 func syncDeletedWFTransactions(ctx context.Context, rs *runState, present map[string]bool) {
 	stored, err := rs.deps.Store.ListEntities(sourceWealthfolio, entityTransaction, false)
 	if err != nil {
-		logItemError(entityTransaction)
+		logItemError(entityTransaction, err)
 		rs.itemError()
 		return
 	}
@@ -481,7 +481,7 @@ func syncDeletedWFTransactions(ctx context.Context, rs *runState, present map[st
 			continue
 		}
 		if err := deleteTransaction(ctx, rs, sourceWealthfolio, e); err != nil {
-			logItemError(entityTransaction)
+			logItemError(entityTransaction, err)
 			rs.itemError()
 		}
 	}
@@ -500,7 +500,7 @@ func syncWFPairs(ctx context.Context, rs *runState) {
 			err = reconcilePair(ctx, rs, mp)
 		}
 		if err != nil {
-			logItemError(entityTransferPair)
+			logItemError(entityTransferPair, err)
 			rs.itemError()
 		}
 	}
