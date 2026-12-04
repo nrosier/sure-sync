@@ -314,7 +314,11 @@ func syncOneTrade(ctx context.Context, rs *runState, t domain.Trade) error {
 	case !found || stored.IsDeleted:
 		// Duplicate-trade guard: Sure already holds this trade, so record it
 		// instead of creating it again.
-		if id, ok := rs.wf.guard.take(req); ok {
+		id, ok, err := rs.wf.guard.take(req)
+		if err != nil {
+			return err
+		}
+		if ok {
 			rs.sum.Skipped++
 			if !rs.writeOK() {
 				return nil
