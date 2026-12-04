@@ -16,6 +16,7 @@ import (
 	"sure-sync/internal/state"
 	"sure-sync/internal/sure"
 	"sure-sync/internal/syncer"
+	"sure-sync/internal/wealthfolio"
 )
 
 // stateDBFileName names the temporary state file used for an empty dry-run store.
@@ -28,6 +29,10 @@ type readerBuilder func(repoRoot string, cfg config.Config) (syncer.Reader, erro
 // sureBuilder builds the Sure client. In dry-run it records writes instead of
 // sending them.
 type sureBuilder func(cfg config.Config, dryRun bool) (syncer.Sure, error)
+
+// wfReaderBuilder builds the Wealthfolio reader. It returns a nil reader when
+// Wealthfolio is not configured, which leaves the engine stage off.
+type wfReaderBuilder func(cfg config.Config) (syncer.WFReader, error)
 
 // storeHandle is a state store that can be closed.
 type storeHandle interface {
@@ -89,6 +94,10 @@ func syncOnce(ctx context.Context, cfg config.Config, repoRoot string, dryRun bo
 	deps, closeStore, err := buildDeps(cfg, repoRoot, dryRun,
 		helperReaderBuilder, sureClientBuilder, stateStoreBuilder)
 	if err != nil {
+		return err
+	}
+	if err := wireWealthfolio(&deps, cfg, wealthfolioReaderBuilder); err != nil {
+		_ = closeStore()
 		return err
 	}
 
@@ -243,6 +252,39 @@ func helperReaderBuilder(repoRoot string, cfg config.Config) (syncer.Reader, err
 		return nil, err
 	}
 	return r, nil
+}
+
+// wireWealthfolio adds the Wealthfolio stage to deps when wb returns a reader.
+// The account map, transfer map, and investment tax category are copied only
+// in that case, so an unconfigured run leaves deps unchanged. Errors name the
+// stage only and never include the MCP token.
+func wireWealthfolio(deps *syncer.Deps, cfg config.Config, wb wfReaderBuilder) error {
+	r, err := wb(cfg)
+	if err != nil {
+		return &stageError{stage: "build wealthfolio reader", err: err}
+	}
+	if r == nil {
+		return nil
+	}
+	deps.WFReader = r
+	deps.WFAccountMap = cfg.WealthfolioAccountMap
+	deps.WFTransferMap = cfg.WealthfolioTransferMap
+	deps.InvestmentTaxCategory = cfg.InvestmentTaxCategory
+	return nil
+}
+
+// wealthfolioReaderBuilder is the production Wealthfolio reader builder. It
+// returns nil when wealthfolio_account_map is empty. The config loader has
+// already checked the MCP settings when the map is set.
+func wealthfolioReaderBuilder(cfg config.Config) (syncer.WFReader, error) {
+	if len(cfg.WealthfolioAccountMap) == 0 {
+		return nil, nil
+	}
+	c, err := wealthfolio.New(cfg.Wealthfolio.MCPURL, cfg.Wealthfolio.MCPToken)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // sureClientBuilder is the production Sure client builder.
