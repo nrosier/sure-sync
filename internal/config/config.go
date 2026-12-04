@@ -23,8 +23,9 @@ import (
 
 // Defaults applied when neither YAML nor the environment sets a value.
 const (
-	DefaultStateDBPath  = "./data/sync_state.db"
-	DefaultRateLimitRPS = 5.0
+	DefaultStateDBPath           = "./data/sync_state.db"
+	DefaultRateLimitRPS          = 5.0
+	DefaultInvestmentTaxCategory = "Investment Taxes"
 )
 
 // Environment variable names.
@@ -63,6 +64,13 @@ type Config struct {
 	ExcludeCategories []string
 	Actual            ActualConfig
 	Wealthfolio       WealthfolioConfig
+	// WealthfolioAccountMap maps a Wealthfolio account id to a Sure account UUID.
+	WealthfolioAccountMap map[string]string
+	// WealthfolioTransferMap maps a Wealthfolio account id to the Actual account
+	// id that is its bank side. Values are opaque Actual account ids.
+	WealthfolioTransferMap map[string]string
+	// InvestmentTaxCategory is the category used for investment tax entries.
+	InvestmentTaxCategory string
 }
 
 // ActualConfig holds Actual Budget connection settings.
@@ -94,6 +102,10 @@ type fileConfig struct {
 	ExcludeCategories []string          `yaml:"exclude_categories"`
 	Actual            fileActual        `yaml:"actual"`
 	Wealthfolio       fileWealthfolio   `yaml:"wealthfolio"`
+	// Wealthfolio mapping keys are top-level, matching the other maps above.
+	WealthfolioAccountMap  map[string]string `yaml:"wealthfolio_account_map"`
+	WealthfolioTransferMap map[string]string `yaml:"wealthfolio_transfer_map"`
+	InvestmentTaxCategory  *string           `yaml:"investment_tax_category"`
 }
 
 type fileSure struct {
@@ -123,11 +135,14 @@ func Load(path string, getenv func(string) string) (Config, error) {
 	}
 
 	cfg := Config{
-		ConfigPath:     path,
-		StateDBPath:    DefaultStateDBPath,
-		RateLimitRPS:   DefaultRateLimitRPS,
-		AccountMap:     map[string]string{},
-		ActualCurrency: map[string]string{},
+		ConfigPath:             path,
+		StateDBPath:            DefaultStateDBPath,
+		RateLimitRPS:           DefaultRateLimitRPS,
+		AccountMap:             map[string]string{},
+		ActualCurrency:         map[string]string{},
+		WealthfolioAccountMap:  map[string]string{},
+		WealthfolioTransferMap: map[string]string{},
+		InvestmentTaxCategory:  DefaultInvestmentTaxCategory,
 	}
 
 	if path != "" {
@@ -174,6 +189,15 @@ func applyFile(path string, cfg *Config) error {
 	}
 	for k, v := range fc.ActualCurrency {
 		cfg.ActualCurrency[k] = v
+	}
+	for k, v := range fc.WealthfolioAccountMap {
+		cfg.WealthfolioAccountMap[k] = v
+	}
+	for k, v := range fc.WealthfolioTransferMap {
+		cfg.WealthfolioTransferMap[k] = v
+	}
+	if fc.InvestmentTaxCategory != nil {
+		cfg.InvestmentTaxCategory = *fc.InvestmentTaxCategory
 	}
 	if fc.ExcludeAccounts != nil {
 		cfg.ExcludeAccounts = fc.ExcludeAccounts
@@ -260,6 +284,46 @@ func (c Config) validate() error {
 		if !uuidPattern.MatchString(c.AccountMap[k]) {
 			errs = append(errs, fmt.Errorf("account_map entry for source account %q must map to a UUID", k))
 		}
+	}
+
+	wfKeys := make([]string, 0, len(c.WealthfolioAccountMap))
+	for k := range c.WealthfolioAccountMap {
+		wfKeys = append(wfKeys, k)
+	}
+	sort.Strings(wfKeys)
+	for _, k := range wfKeys {
+		if !uuidPattern.MatchString(c.WealthfolioAccountMap[k]) {
+			errs = append(errs, fmt.Errorf("wealthfolio_account_map entry for Wealthfolio account %q must map to a UUID", k))
+		}
+	}
+
+	// The MCP settings are needed only when the sync has accounts to read.
+	// Only the variable names appear in these messages, never their values.
+	if len(c.WealthfolioAccountMap) > 0 {
+		if c.Wealthfolio.MCPURL == "" {
+			errs = append(errs, fmt.Errorf("%s is required when wealthfolio_account_map is set", envWealthfolioMCPURL))
+		}
+		if c.Wealthfolio.MCPToken == "" {
+			errs = append(errs, fmt.Errorf("%s is required when wealthfolio_account_map is set", envWealthfolioMCPToken))
+		}
+	}
+
+	transferKeys := make([]string, 0, len(c.WealthfolioTransferMap))
+	for k := range c.WealthfolioTransferMap {
+		transferKeys = append(transferKeys, k)
+	}
+	sort.Strings(transferKeys)
+	for _, k := range transferKeys {
+		if strings.TrimSpace(k) == "" {
+			errs = append(errs, fmt.Errorf("wealthfolio_transfer_map has an empty Wealthfolio account id key"))
+		}
+		if strings.TrimSpace(c.WealthfolioTransferMap[k]) == "" {
+			errs = append(errs, fmt.Errorf("wealthfolio_transfer_map entry for Wealthfolio account %q must name an Actual account id", k))
+		}
+	}
+
+	if strings.TrimSpace(c.InvestmentTaxCategory) == "" {
+		errs = append(errs, fmt.Errorf("investment_tax_category must not be blank"))
 	}
 
 	return errors.Join(errs...)
