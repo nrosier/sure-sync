@@ -58,7 +58,7 @@ func syncTransferPairs(ctx context.Context, rs *runState) error {
 			continue
 		}
 		if err := syncOnePair(ctx, rs, p, currencies); err != nil {
-			logItemError(entityTransferPair)
+			logItemError(entityTransferPair, err)
 			rs.itemError()
 		}
 	}
@@ -275,7 +275,7 @@ func replacePair(ctx context.Context, rs *runState, stored state.Pair, mp mapped
 func syncGonePairs(ctx context.Context, rs *runState, source string, keep func(state.Pair) bool) {
 	stored, err := rs.deps.Store.ListPairs(source, false)
 	if err != nil {
-		logItemError(entityTransferPair)
+		logItemError(entityTransferPair, err)
 		rs.itemError()
 		return
 	}
@@ -284,7 +284,7 @@ func syncGonePairs(ctx context.Context, rs *runState, source string, keep func(s
 			continue
 		}
 		if err := removePair(ctx, rs, source, p); err != nil {
-			logItemError(entityTransferPair)
+			logItemError(entityTransferPair, err)
 			rs.itemError()
 		}
 	}

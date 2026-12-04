@@ -48,7 +48,7 @@ func syncStandardTransactions(ctx context.Context, rs *runState) error {
 			continue
 		}
 		if err := syncOneTransaction(ctx, rs, t, currencies); err != nil {
-			logItemError(entityTransaction)
+			logItemError(entityTransaction, err)
 			rs.itemError()
 		}
 	}
@@ -164,7 +164,7 @@ func updateTransaction(ctx context.Context, rs *runState, source, sourceID, sure
 func syncDeletedTransactions(ctx context.Context, rs *runState, present map[string]bool) {
 	stored, err := rs.deps.Store.ListEntities(sourceActual, entityTransaction, false)
 	if err != nil {
-		logItemError(entityTransaction)
+		logItemError(entityTransaction, err)
 		rs.itemError()
 		return
 	}
@@ -173,7 +173,7 @@ func syncDeletedTransactions(ctx context.Context, rs *runState, present map[stri
 			continue
 		}
 		if err := deleteTransaction(ctx, rs, sourceActual, e); err != nil {
-			logItemError(entityTransaction)
+			logItemError(entityTransaction, err)
 			rs.itemError()
 		}
 	}

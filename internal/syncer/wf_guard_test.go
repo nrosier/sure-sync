@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"sure-sync/internal/sure"
 )
 
@@ -38,7 +40,8 @@ func (g *guardSure) CreateTrade(ctx context.Context, req sure.TradeRequest) (*su
 }
 
 func existingBuy(id, date string) sure.Trade {
-	return sure.Trade{ID: id, AccountID: "sure-inv", Date: date, Type: "buy", Security: &sure.TradeSecurity{Ticker: "IWDA.AS"}}
+	// Qty 2 matches the wfBuy rows these tests use (the guard matches on size).
+	return sure.Trade{ID: id, AccountID: "sure-inv", Date: date, Type: "buy", Qty: decimal.RequireFromString("2"), QtySet: true, Security: &sure.TradeSecurity{Ticker: "IWDA.AS"}}
 }
 
 func TestGuardSeedsStateForExistingTrade(t *testing.T) {
