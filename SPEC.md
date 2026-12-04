@@ -52,7 +52,7 @@ Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) 
 Each activity's `currency` field is authoritative for its amount (verified: 42 USD, 11 EUR, all matching their account). Only POSTED activities sync (WF-D5); the other statuses are counted as skipped.
 
 **Decisions (Wealthfolio, all user-approved):**
-- **W1 Accounts (user-approved):** each Wealthfolio account maps to its own new Sure investment account, created by the user in Sure's UI. sure-sync never creates accounts. There are three Wealthfolio accounts (two EUR, one USD). Mapping is by `account_map` in `config.yaml`, as for Actual.
+- **W1 Accounts (user-approved):** each Wealthfolio account maps to its own new Sure investment account, created by the user in Sure's UI. sure-sync never creates accounts. There are three Wealthfolio accounts (two EUR, one USD). Mapping is by `wealthfolio_account_map` in `config.yaml`, as for Actual's `account_map`.
 - **W2 Tickers (user-approved):** a Wealthfolio symbol (for example `IWDA.AS` or `IBM`) is sent to Sure as the trade's `ticker` field, so Sure resolves the security. `manual_ticker` is not used. Test trades on the playground created unnamed securities, so names may need filling in Sure afterwards.
 - **W3 Transfers (user-approved):** a `TRANSFER_IN` or `TRANSFER_OUT` is matched to its Actual bank side by the same amount (opposite sign), a date within 2 days, and the matching account pair. A matched pair syncs as one Sure transfer through the bank-to-bank rule in §4.3 (two linked legs). An unmatched Wealthfolio transfer is reported by count and not synced.
 - **W4 Withholding tax (user-approved):** the Wealthfolio `tax` field on `DIVIDEND` and `INTEREST` rows (verified). Dividend trades use the gross amount (`amount` + `tax`); the tax is a separate Investment Taxes expense (§4.4 item 2).
@@ -63,6 +63,8 @@ Each activity's `currency` field is authoritative for its amount (verified: 42 U
 - **WF-D4 Interest (user-approved):** `INTEREST` rows get the same gross-plus-tax rule as dividends: a trade with amount = amount + tax, and tax as a separate Investment Taxes expense. Four verified `INTEREST` rows carry tax.
 - **WF-D5 Status (user-approved):** only `POSTED` activities sync. `PENDING`, `DRAFT`, and `VOID` are counted as skipped and never written to Sure.
 
+Config keys for Wealthfolio: wealthfolio_account_map, wealthfolio_transfer_map, investment_tax_category (default "Investment Taxes").
+
 ---
 
 ## 4. Target API: Sure REST API (`v1`) Mapping Rules
@@ -70,7 +72,7 @@ Each activity's `currency` field is authoritative for its amount (verified: 42 U
 Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API_KEY>` header (F1). Reference Sure's OpenAPI spec (`/docs/api/openapi.yaml`) for exact payload schemas.
 
 ### 4.1 Accounts
-- Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping (`account_map` in `config.yaml`) only. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4). Accounts are never auto-created: Sure's API cannot create them (B2). Every Actual account that syncs needs a mapping in account_map to an existing Sure account. Unmapped accounts are reported and skipped.
+- Map Actual Budget accounts and Wealthfolio accounts to Sure accounts via explicit config mapping only: `account_map` for Actual and `wealthfolio_account_map` for Wealthfolio, both in `config.yaml`. The user creates Sure accounts in the UI first; sure-sync never calls `POST /api/v1/accounts`, which does not exist in Sure's v1 API (D4). Accounts are never auto-created: Sure's API cannot create them (B2). Every Actual account that syncs needs a mapping in account_map to an existing Sure account. Unmapped accounts are reported and skipped.
 - **Important:** Starting balances (D2): create one reconciliation valuation per account at the chosen start date, set to the Actual balance on that date (POST /api/v1/valuations). Sync only transactions after that date. Sure has no API to set an opening balance, and the balance equals the latest valuation plus later non-excluded transactions (verified on the playground, one account). Valuations are created once and PATCHed when the start date or balance changes; they are never deleted (E5). Moving start_date earlier triggers a warning, since the old valuation remains.
 
 ### 4.2 Categories & Tags (Actual Budget → Sure)
