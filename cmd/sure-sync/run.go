@@ -5,9 +5,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"sure-sync/internal/actual"
 	"sure-sync/internal/config"
@@ -37,9 +39,19 @@ type storeHandle interface {
 // file at path.
 type storeBuilder func(path string, dryRun bool) (storeHandle, error)
 
-// run parses args, loads config, wires the dependencies, runs one sync, and
-// prints one summary line. It returns a non-nil error when the run failed.
-func run(ctx context.Context, args []string) (err error) {
+// minSyncInterval is the shortest SYNC_INTERVAL the daemon accepts.
+const minSyncInterval = time.Minute
+
+// iterationFunc runs one sync iteration.
+type iterationFunc func(ctx context.Context) error
+
+// sleepFunc waits for d. It returns a non-nil error when ctx ends first.
+type sleepFunc func(ctx context.Context, d time.Duration) error
+
+// run parses args, loads config, and selects the mode. With --once it runs one
+// sync. Otherwise it runs the daemon loop at SYNC_INTERVAL. It returns a
+// non-nil error when a one-shot run failed.
+func run(ctx context.Context, args []string) error {
 	opts, err := parseArgs(args, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -58,32 +70,123 @@ func run(ctx context.Context, args []string) (err error) {
 		return &stageError{stage: "working directory", err: err}
 	}
 
-	deps, closeStore, err := buildDeps(cfg, repoRoot, opts.dryRun,
+	if opts.once {
+		return syncOnce(ctx, cfg, repoRoot, opts.dryRun)
+	}
+
+	interval, err := daemonInterval(cfg.SyncInterval)
+	if err != nil {
+		return err
+	}
+	return runDaemon(ctx, interval, func(ctx context.Context) error {
+		return syncOnce(ctx, cfg, repoRoot, opts.dryRun)
+	}, sleepContext, os.Stderr)
+}
+
+// syncOnce wires fresh dependencies, runs one sync, and prints one summary
+// line. The state store is closed before it returns.
+func syncOnce(ctx context.Context, cfg config.Config, repoRoot string, dryRun bool) error {
+	deps, closeStore, err := buildDeps(cfg, repoRoot, dryRun,
 		helperReaderBuilder, sureClientBuilder, stateStoreBuilder)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if cerr := closeStore(); cerr != nil && err == nil {
-			err = &stageError{stage: "close state store", err: cerr}
-		}
-	}()
 
-	sum, runErr := syncer.New(deps).Run(ctx, opts.dryRun)
+	sum, runErr := syncer.New(deps).Run(ctx, dryRun)
 
 	line := sum.String()
-	if opts.dryRun {
+	if dryRun {
 		line = "dry-run: " + line
 	}
 	fmt.Fprintln(os.Stdout, line)
 
-	if runErr != nil {
-		return &stageError{stage: stageOf(runErr), err: runErr}
+	switch {
+	case runErr != nil:
+		err = &stageError{stage: stageOf(runErr), err: runErr}
+	case sum.Status == syncer.StatusFailed:
+		err = &stageError{stage: "sync", err: errors.New("run status failed")}
 	}
-	if sum.Status == syncer.StatusFailed {
-		return &stageError{stage: "sync", err: errors.New("run status failed")}
+	if cerr := closeStore(); cerr != nil && err == nil {
+		err = &stageError{stage: "close state store", err: cerr}
 	}
-	return nil
+	return err
+}
+
+// daemonInterval returns the sync interval for daemon mode. An empty raw value
+// means SYNC_INTERVAL is not set.
+func daemonInterval(raw string) (time.Duration, error) {
+	if strings.TrimSpace(raw) == "" {
+		return 0, &usageError{msg: "daemon mode needs SYNC_INTERVAL or --once"}
+	}
+	return parseSyncInterval(raw)
+}
+
+// parseSyncInterval parses a SYNC_INTERVAL duration. Cron expressions are
+// rejected with a dedicated message because they are not implemented. Error
+// messages name the variable and never echo the value.
+func parseSyncInterval(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if looksLikeCron(raw) {
+		return 0, &usageError{msg: "SYNC_INTERVAL: cron schedules are not implemented yet"}
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, &usageError{msg: "SYNC_INTERVAL must be a duration such as 15m or 2h"}
+	}
+	if d < minSyncInterval {
+		return 0, &usageError{msg: "SYNC_INTERVAL must be at least 1m"}
+	}
+	return d, nil
+}
+
+// looksLikeCron reports whether raw has the shape of a cron expression: five
+// or six whitespace-separated fields, or an @-macro such as @hourly.
+func looksLikeCron(raw string) bool {
+	if strings.HasPrefix(raw, "@") {
+		return true
+	}
+	n := len(strings.Fields(raw))
+	return n == 5 || n == 6
+}
+
+// runDaemon runs iterate immediately and then once every interval. The next
+// iteration starts only after the sleep that follows the previous one, so
+// iterations never overlap. An iteration error is logged with its stage only
+// and the loop continues. When ctx ends, the loop returns nil.
+func runDaemon(ctx context.Context, interval time.Duration, iterate iterationFunc, sleep sleepFunc, logw io.Writer) error {
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := iterate(ctx); err != nil {
+			fmt.Fprintf(logw, "sure-sync: iteration failed at %s\n", errorStage(err))
+		}
+		if err := sleep(ctx, interval); err != nil {
+			return nil
+		}
+	}
+}
+
+// sleepContext waits for d or until ctx is done. It returns ctx.Err() when
+// ctx ends first.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// errorStage returns the stage named by err, or "sync" when err has none.
+func errorStage(err error) string {
+	var se *stageError
+	if errors.As(err, &se) {
+		return se.stage
+	}
+	return "sync"
 }
 
 // loadConfig reads the YAML file at path (empty path skips the file) and the
