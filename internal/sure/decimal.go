@@ -66,6 +66,14 @@ prefix:
 	if symbols > 1 || !plainNumber.MatchString(core) {
 		return decimal.Zero, bad
 	}
+	// A money display string always has exactly two fraction digits. Anything
+	// else with a symbol ("€1.000", "€12.345") may use a dot as a thousands
+	// separator, so it is rejected rather than misread.
+	if symbols == 1 {
+		if _, frac, ok := strings.Cut(core, "."); !ok || len(frac) != 2 {
+			return decimal.Zero, bad
+		}
+	}
 	d, err := decimal.NewFromString(strings.ReplaceAll(core, ",", ""))
 	if err != nil {
 		return decimal.Zero, bad

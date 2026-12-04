@@ -72,6 +72,14 @@ func newIntegWFHarness(t *testing.T, mock *integSureMock, dbPath string, dryRun 
 	return &integHarness{t: t, mock: mock, store: store, dbPath: dbPath, reader: reader, engine: engine}
 }
 
+// integEntityFor is the sync_entities type the fixture row is stored under.
+func integEntityFor(sourceID string) string {
+	if sourceID == "wf-dep-1" || sourceID == "wf-wd-1" {
+		return entityCashTrade
+	}
+	return entityTrade
+}
+
 func integWFMock() *integSureMock {
 	accounts := append(append([]sure.Account(nil), integSeedAccounts...),
 		sure.Account{ID: integSureInvest, Name: "Test Invest", AccountType: "investment", Currency: "USD"})
@@ -104,7 +112,7 @@ func TestIntegrationWFDisplayStringsTwoRuns(t *testing.T) {
 		t.Fatalf("run 1 created nothing: %s", first)
 	}
 	for _, id := range []string{"wf-buy-1", "wf-div-1", "wf-dep-1", "wf-wd-1"} {
-		e, found, err := h.store.GetEntity(sourceWealthfolio, entityTrade, id)
+		e, found, err := h.store.GetEntity(sourceWealthfolio, integEntityFor(id), id)
 		if err != nil || !found || e.SureID == "" {
 			t.Fatalf("trade %s has no stored Sure id after run 1 (found=%v)", id, found)
 		}
@@ -152,7 +160,7 @@ func TestIntegrationWFLostStateAdoptsExisting(t *testing.T) {
 		t.Fatalf("re-run duplicated transactions: %d->%d", txs, len(mock.txs))
 	}
 	for _, id := range []string{"wf-buy-1", "wf-div-1", "wf-dep-1", "wf-wd-1"} {
-		if _, found, _ := h2.store.GetEntity(sourceWealthfolio, entityTrade, id); !found {
+		if _, found, _ := h2.store.GetEntity(sourceWealthfolio, integEntityFor(id), id); !found {
 			t.Fatalf("trade %s was not seeded on the re-run", id)
 		}
 	}

@@ -19,10 +19,11 @@ func TestParseDisplayDecimal(t *testing.T) {
 		{"-$0.20", "-0.20"},
 		{"€1,000.00", "1000.00"},
 		{"$0.00", "0"},
-		{"-€12,345,678.9", "-12345678.9"},
+		{"-€12,345,678.90", "-12345678.9"},
 		{"-2.2113", "-2.2113"},
-		{" $5 ", "5"},
+		{" $5.00 ", "5"},
 		{"0.123456789012345678", "0.123456789012345678"},
+		{"1,000", "1000"}, // no symbol: a plain number, comma thousands
 	}
 	for _, c := range cases {
 		got, err := parseDisplayDecimal("trade.amount", c.in)
@@ -38,7 +39,10 @@ func TestParseDisplayDecimal(t *testing.T) {
 
 func TestParseDisplayDecimalRejects(t *testing.T) {
 	const secret = "9876.54"
-	for _, in := range []string{"", "   ", "$", "abc", "$1,00.00", "1.2.3", "--$1", "$$1", "1e5", "$" + secret + "x", "1,0000.00", ",100", "N/A"} {
+	for _, in := range []string{"", "   ", "$", "abc", "$1,00.00", "1.2.3", "--$1", "$$1", "1e5", "$" + secret + "x", "1,0000.00", ",100", "N/A",
+		// With a currency symbol, exactly two fraction digits are required, so
+		// a dot used as a thousands separator is rejected, never misread.
+		"€1.000", "€12.345", "€1.000,00", "$5", "€1,000", "$1.5", "$1.234"} {
 		_, err := parseDisplayDecimal("trade.price", in)
 		var de *DecodeError
 		if !errors.As(err, &de) {
@@ -54,11 +58,89 @@ func TestParseDisplayDecimalRejects(t *testing.T) {
 	}
 }
 
-// A thousands separator without a fraction is valid.
-func TestParseDisplayDecimalThousandsNoFraction(t *testing.T) {
-	got, err := parseDisplayDecimal("f", "€1,000")
-	if err != nil || !got.Equal(decimal.RequireFromString("1000")) {
-		t.Fatalf("€1,000 = %s, %v; want 1000", got, err)
+// The dot-thousands forms from the review must never parse to a wrong value.
+func TestParseDisplayDecimalDotThousandsNeverMisread(t *testing.T) {
+	for _, in := range []string{"€1.000", "€12.345", "€1.000,00"} {
+		got, err := parseDisplayDecimal("valuation.amount", in)
+		if err == nil {
+			t.Errorf("%q parsed as %s, want an error", in, got)
+		}
+	}
+}
+
+func TestValuationDecodeAccountID(t *testing.T) {
+	var v Valuation
+	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€9.99","account":{"id":"acc-7","name":"x"}}`), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.AccountID != "acc-7" {
+		t.Fatalf("AccountID = %q, want acc-7 from account.id", v.AccountID)
+	}
+	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€9.99"}`), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.AccountID != "" {
+		t.Fatalf("AccountID = %q, want empty when absent", v.AccountID)
+	}
+}
+
+func TestTradeDecodeSizePresence(t *testing.T) {
+	var tr Trade
+	if err := json.Unmarshal([]byte(`{"id":"t","qty":null,"amount":"$0.00"}`), &tr); err != nil {
+		t.Fatal(err)
+	}
+	if tr.QtySet || !tr.AmountSet {
+		t.Fatalf("QtySet=%v AmountSet=%v, want false (null) and true", tr.QtySet, tr.AmountSet)
+	}
+	if err := json.Unmarshal([]byte(`{"id":"t","qty":"0.0"}`), &tr); err != nil {
+		t.Fatal(err)
+	}
+	if !tr.QtySet || tr.AmountSet {
+		t.Fatalf("QtySet=%v AmountSet=%v, want true and false (absent)", tr.QtySet, tr.AmountSet)
+	}
+}
+
+func TestStrictListsMissingOrNullKeyFailClosed(t *testing.T) {
+	for _, body := range []string{`{"data":[]}`, `{"trades":null,"transactions":null,"valuations":null}`} {
+		f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+			okJSON(w, 200, body)
+		})
+		c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+		ctx := context.Background()
+		if got, err := c.ListTrades(ctx, "acc-1"); err == nil || got != nil {
+			t.Errorf("ListTrades(%s) = %v, %v; want nil and an error", body, got, err)
+		}
+		if got, err := c.ListValuations(ctx, "acc-1"); err == nil || got != nil {
+			t.Errorf("ListValuations(%s) = %v, %v; want nil and an error", body, got, err)
+		}
+		if got, err := c.ListTransactions(ctx, "acc-1"); err == nil || got != nil {
+			t.Errorf("ListTransactions(%s) = %v, %v; want nil and an error", body, got, err)
+		}
+	}
+}
+
+// An empty array is a real "no rows" answer and is not an error.
+func TestStrictListsEmptyArrayIsEmpty(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{"trades":[],"valuations":[],"pagination":{"total_pages":1}}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+	if got, err := c.ListTrades(context.Background(), "acc-1"); err != nil || len(got) != 0 {
+		t.Fatalf("ListTrades = %v, %v", got, err)
+	}
+	if got, err := c.ListValuations(context.Background(), "acc-1"); err != nil || len(got) != 0 {
+		t.Fatalf("ListValuations = %v, %v", got, err)
+	}
+}
+
+// Accounts and categories keep the lenient behaviour.
+func TestAccountsMissingKeyStillEmpty(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, `{"data":[]}`)
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+	if got, err := c.Accounts(context.Background()); err != nil || len(got) != 0 {
+		t.Fatalf("Accounts = %v, %v", got, err)
 	}
 }
 

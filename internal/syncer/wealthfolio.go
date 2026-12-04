@@ -23,6 +23,19 @@ const sourceWealthfolio = "wealthfolio"
 // source id is the Wealthfolio activity id.
 const entityTrade = "trade"
 
+// entityCashTrade is the entity type for Wealthfolio deposits and withdrawals.
+// Sure stores them as transactions, so their Sure id is a transaction id and
+// they are deleted through DELETE /api/v1/transactions/{id}, never /trades.
+const entityCashTrade = "cash_trade"
+
+// tradeEntity returns the sync_entities type for a Sure trade type.
+func tradeEntity(sureType string) string {
+	if isCashTrade(sureType) {
+		return entityCashTrade
+	}
+	return entityTrade
+}
+
 // defaultInvestmentTaxCategory is used when Deps.InvestmentTaxCategory is empty
 // (WF-D3).
 const defaultInvestmentTaxCategory = "Investment Taxes"
@@ -204,17 +217,25 @@ func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
 		return nil
 	}
 
+	// presentTrades and presentCash are keyed per entity type, so a row that
+	// changes between a cash and a non-cash type has its old record deleted.
 	presentTrades := make(map[string]bool, len(rs.wf.mapped.Trades))
+	presentCash := make(map[string]bool)
 	presentTax := make(map[string]bool, len(rs.wf.mapped.TaxTxs))
 	for id := range rs.wf.keepIDs {
 		presentTrades[id] = true
+		presentCash[id] = true
 		presentTax[taxKey(id)] = true
 	}
 
 	items := make([]wfItem, 0, len(rs.wf.mapped.Trades)+len(rs.wf.mapped.TaxTxs))
 	for i := range rs.wf.mapped.Trades {
 		t := &rs.wf.mapped.Trades[i]
-		presentTrades[t.SourceID] = true
+		if isCashTrade(string(t.Type)) {
+			presentCash[t.SourceID] = true
+		} else {
+			presentTrades[t.SourceID] = true
+		}
 		items = append(items, wfItem{date: t.Date, sourceID: t.SourceID, trade: t})
 	}
 	for i := range rs.wf.mapped.TaxTxs {
@@ -257,7 +278,8 @@ func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
 		}
 	}
 
-	syncDeletedTrades(ctx, rs, presentTrades)
+	syncDeletedTrades(ctx, rs, entityTrade, presentTrades)
+	syncDeletedTrades(ctx, rs, entityCashTrade, presentCash)
 	syncDeletedWFTransactions(ctx, rs, presentTax)
 	syncWFPairs(ctx, rs)
 	return nil
@@ -283,7 +305,8 @@ func syncOneTrade(ctx context.Context, rs *runState, t domain.Trade) error {
 	if err != nil {
 		return err
 	}
-	stored, found, err := rs.deps.Store.GetEntity(sourceWealthfolio, entityTrade, t.SourceID)
+	entity := tradeEntity(req.Type)
+	stored, found, err := rs.deps.Store.GetEntity(sourceWealthfolio, entity, t.SourceID)
 	if err != nil {
 		return err
 	}
@@ -298,7 +321,7 @@ func syncOneTrade(ctx context.Context, rs *runState, t domain.Trade) error {
 			}
 			return rs.deps.Store.UpsertEntity(state.Entity{
 				Source:       sourceWealthfolio,
-				EntityType:   entityTrade,
+				EntityType:   entity,
 				SourceID:     t.SourceID,
 				SureID:       id,
 				PayloadHash:  hash,
@@ -310,7 +333,7 @@ func syncOneTrade(ctx context.Context, rs *runState, t domain.Trade) error {
 		return nil
 	default:
 		if rs.writeOK() {
-			if err := rs.deps.Sure.DeleteTrade(ctx, stored.SureID); err != nil && !isNotFound(err) {
+			if err := removeSureTrade(ctx, rs, entity, stored.SureID); err != nil && !isNotFound(err) {
 				return err
 			}
 		}
@@ -342,7 +365,7 @@ func createTrade(ctx context.Context, rs *runState, sourceID string, req sure.Tr
 	*count++
 	return rs.deps.Store.UpsertEntity(state.Entity{
 		Source:       sourceWealthfolio,
-		EntityType:   entityTrade,
+		EntityType:   tradeEntity(req.Type),
 		SourceID:     sourceID,
 		SureID:       created.ID,
 		PayloadHash:  hash,
@@ -434,10 +457,10 @@ func defaultCategoryResolver(name string, list []sure.Category) (string, bool) {
 // syncDeletedTrades applies case D: a stored, live trade whose activity is gone
 // from Wealthfolio is deleted in Sure and marked deleted. A 404 counts as done.
 // A failed list read deletes nothing.
-func syncDeletedTrades(ctx context.Context, rs *runState, present map[string]bool) {
-	stored, err := rs.deps.Store.ListEntities(sourceWealthfolio, entityTrade, false)
+func syncDeletedTrades(ctx context.Context, rs *runState, entity string, present map[string]bool) {
+	stored, err := rs.deps.Store.ListEntities(sourceWealthfolio, entity, false)
 	if err != nil {
-		logItemError(entityTrade, err)
+		logItemError(entity, err)
 		rs.itemError()
 		return
 	}
@@ -446,7 +469,7 @@ func syncDeletedTrades(ctx context.Context, rs *runState, present map[string]boo
 			continue
 		}
 		if err := deleteTrade(ctx, rs, e); err != nil {
-			logItemError(entityTrade, err)
+			logItemError(e.EntityType, err)
 			rs.itemError()
 		}
 	}
@@ -455,16 +478,26 @@ func syncDeletedTrades(ctx context.Context, rs *runState, present map[string]boo
 // deleteTrade deletes one stored trade and marks it deleted locally. Any
 // failure other than a 404 writes no state.
 func deleteTrade(ctx context.Context, rs *runState, e state.Entity) error {
-	logRemoved(entityTrade)
+	logRemoved(e.EntityType)
 	if !rs.writeOK() {
 		rs.sum.Deleted++
 		return nil
 	}
-	if err := rs.deps.Sure.DeleteTrade(ctx, e.SureID); err != nil && !isNotFound(err) {
+	if err := removeSureTrade(ctx, rs, e.EntityType, e.SureID); err != nil && !isNotFound(err) {
 		return err
 	}
 	rs.sum.Deleted++
-	return rs.deps.Store.MarkDeleted(sourceWealthfolio, entityTrade, e.SourceID, time.Now().UTC())
+	return rs.deps.Store.MarkDeleted(sourceWealthfolio, e.EntityType, e.SourceID, time.Now().UTC())
+}
+
+// removeSureTrade deletes a stored Sure record through the right endpoint: a
+// deposit or withdrawal is a Sure transaction (DELETE /transactions/{id}),
+// any other trade is DELETE /trades/{id}.
+func removeSureTrade(ctx context.Context, rs *runState, entity, sureID string) error {
+	if entity == entityCashTrade {
+		return rs.deps.Sure.DeleteTransaction(ctx, sureID)
+	}
+	return rs.deps.Sure.DeleteTrade(ctx, sureID)
 }
 
 // syncDeletedWFTransactions applies case D to stored Wealthfolio tax expenses

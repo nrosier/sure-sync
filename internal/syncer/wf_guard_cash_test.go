@@ -167,10 +167,10 @@ func TestGuardAdoptsDepositAndWithdrawalFromTransactions(t *testing.T) {
 	if len(cs.trades) != 0 || sum.Created != 0 {
 		t.Fatalf("created=%d trades=%d, want both adopted", sum.Created, len(cs.trades))
 	}
-	if e, _ := st.entity(sourceWealthfolio, entityTrade, "d-1"); e.SureID != "sure-dep" {
+	if e, _ := st.entity(sourceWealthfolio, entityCashTrade, "d-1"); e.SureID != "sure-dep" {
 		t.Errorf("deposit seeded with %q", e.SureID)
 	}
-	if e, _ := st.entity(sourceWealthfolio, entityTrade, "w-1"); e.SureID != "sure-wd" {
+	if e, _ := st.entity(sourceWealthfolio, entityCashTrade, "w-1"); e.SureID != "sure-wd" {
 		t.Errorf("withdrawal seeded with %q", e.SureID)
 	}
 	if sum = runWF(t, deps, false); sum.Created != 0 || sum.Updated != 0 || len(cs.trades) != 0 {
