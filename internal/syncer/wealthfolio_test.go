@@ -608,6 +608,51 @@ func TestWF_StandardStageSkipsMatchedActualRow(t *testing.T) {
 	}
 }
 
+// TestWF_IneligibleMatchedActualStaysInStandardStage covers a standard Actual row
+// that matches a Wealthfolio transfer but is not an eligible pair leg. Its date
+// is on start_date, so the pair is not synced and matchedActual is not set. The
+// row must stay with the standard stage: its stored state is kept, it is never
+// deleted, and the Wealthfolio stage creates no pair for it.
+func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
+	st := newWFStore()
+	// The bank row was synced earlier as a standalone transaction.
+	_ = st.UpsertEntity(state.Entity{Source: sourceActual, EntityType: entityTransaction, SourceID: "bank-1", SureID: "sure-standalone", PayloadHash: "h"})
+	fs := newWFSure()
+	// On start_date: not after it, so the pair leg is ineligible.
+	bank := txRow("bank-1", "acc-bank", -50000, testStart)
+	deps := wfDeps(fs, st, wfExport(bank), wfTransfer("t-1", "wf-inv", "TRANSFER_IN", "2026-12-03", "500"))
+	e := New(deps)
+	withStages(e,
+		stage{name: "transactions", run: syncStandardTransactions},
+		stage{name: "wealthfolio", run: syncWealthfolioActivities},
+	)
+	sum, err := e.Run(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The Wealthfolio pair must not be created for the ineligible row.
+	if len(fs.txCreates) != 0 {
+		t.Errorf("creates = %+v, want none (no pair, and the row is on start_date)", fs.txCreates)
+	}
+	if _, ok, _ := st.GetPair(sourceWealthfolio, "t-1"); ok {
+		t.Error("wealthfolio pair stored for an ineligible matched row")
+	}
+	// The Wealthfolio stage must not delete the Actual row, and no Sure write
+	// of any kind happens.
+	if len(fs.txDeletes) != 0 || sum.Deleted != 0 {
+		t.Errorf("deletes = %v, summary deleted = %d, want none", fs.txDeletes, sum.Deleted)
+	}
+	if n := fs.fakeSure.writeCount(); n != 0 {
+		t.Errorf("sure write calls = %d, want 0", n)
+	}
+	// The standard stage keeps the stored state for the row.
+	kept, ok := st.entity(sourceActual, entityTransaction, "bank-1")
+	if !ok || kept.IsDeleted || kept.SureID != "sure-standalone" {
+		t.Errorf("standard row state = %+v, want kept (not deleted, sure-standalone)", kept)
+	}
+}
+
 func TestWF_FatalReadError(t *testing.T) {
 	st := newWFStore()
 	fs := newWFSure()
