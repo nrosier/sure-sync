@@ -54,6 +54,10 @@ type wfState struct {
 	// row of an unmapped account, whatever its status.
 	keepIDs map[string]bool
 
+	// guard is the duplicate-trade guard built at the start of the trade pass.
+	// It is nil when Sure cannot list trades.
+	guard *wfGuard
+
 	// pairs are the matched transfers whose legs are both eligible to sync.
 	pairs []transferPair
 	// matchedIDs holds the Wealthfolio activity id of every matched transfer,
@@ -225,12 +229,17 @@ func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
 		return items[i].sourceID < items[j].sourceID
 	})
 
+	rs.wf.guard = buildWFGuard(ctx, rs, items)
+
 	for _, it := range items {
 		if !afterStartDate(it.date, rs.deps.StartDate) {
 			continue
 		}
 		if it.trade != nil {
 			if rs.wf.unmapped[it.trade.AccountSourceID] {
+				continue
+			}
+			if rs.wf.guard.isBlocked(rs.wf.resolver.Accounts[it.trade.AccountSourceID]) {
 				continue
 			}
 			if err := syncOneTrade(ctx, rs, *it.trade); err != nil {
@@ -280,6 +289,22 @@ func syncOneTrade(ctx context.Context, rs *runState, t domain.Trade) error {
 	}
 	switch {
 	case !found || stored.IsDeleted:
+		// Duplicate-trade guard: Sure already holds this trade, so record it
+		// instead of creating it again.
+		if id, ok := rs.wf.guard.take(req); ok {
+			rs.sum.Skipped++
+			if !rs.writeOK() {
+				return nil
+			}
+			return rs.deps.Store.UpsertEntity(state.Entity{
+				Source:       sourceWealthfolio,
+				EntityType:   entityTrade,
+				SourceID:     t.SourceID,
+				SureID:       id,
+				PayloadHash:  hash,
+				LastSyncedAt: time.Now().UTC(),
+			})
+		}
 		return createTrade(ctx, rs, t.SourceID, req, hash, false)
 	case stored.PayloadHash == hash:
 		return nil
