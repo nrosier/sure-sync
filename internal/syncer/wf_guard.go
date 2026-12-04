@@ -8,6 +8,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"sure-sync/internal/state"
 	"sure-sync/internal/sure"
 )
 
@@ -41,6 +42,11 @@ const (
 // list transactions, so deposits and withdrawals cannot be checked.
 var errNoCashLister = errors.New("sure client cannot list transactions: deposits and withdrawals are not checked")
 
+// errTradeNoSize is the item error for a Sure trade row whose size cannot be
+// compared: a buy or sell without qty, or another type without amount. The
+// account is blocked (fail closed) rather than treating the missing value as 0.
+var errTradeNoSize = errors.New("sure trade list: a trade row has no qty or amount; account blocked")
+
 // guardTrade is one unclaimed Sure trade or cash transaction.
 type guardTrade struct {
 	id     string
@@ -63,6 +69,10 @@ type wfGuard struct {
 	// blockedCash holds Sure account ids whose transaction list could not be
 	// read. The stage skips their deposits and withdrawals (fail closed).
 	blockedCash map[string]bool
+	// reserved counts, per bucket key and exact size, the trades still to be
+	// processed that may call take. A rounded match never claims a row whose
+	// size one of them needs exactly.
+	reserved map[string]map[string]int
 }
 
 // guardKey identifies a trade by type, date, and ticker, case-insensitively.
@@ -97,6 +107,7 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 		cash:        map[string]map[string][]guardTrade{},
 		blocked:     map[string]bool{},
 		blockedCash: map[string]bool{},
+		reserved:    map[string]map[string]int{},
 	}
 
 	var accounts, cashAccounts []string
@@ -125,6 +136,11 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 	sort.Strings(cashAccounts)
 
 	stored, err := rs.deps.Store.ListEntities(sourceWealthfolio, entityTrade, true)
+	if err == nil {
+		var cashRows []state.Entity
+		cashRows, err = rs.deps.Store.ListEntities(sourceWealthfolio, entityCashTrade, true)
+		stored = append(stored, cashRows...)
+	}
 	if err != nil {
 		logItemError(entityTrade, err)
 		rs.itemError()
@@ -134,8 +150,22 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 		return g
 	}
 	known := make(map[string]bool, len(stored))
+	live := make(map[string]bool, len(stored))
 	for _, e := range stored {
 		known[e.SureID] = true
+		if !e.IsDeleted {
+			live[e.SourceID] = true
+		}
+	}
+	// Reserve the exact size of every trade that may reach take this run (no
+	// live state row). A trade that fails to map simply reserves nothing.
+	for _, it := range items {
+		if it.trade == nil || live[it.trade.SourceID] || !afterStartDate(it.date, rs.deps.StartDate) || rs.wf.unmapped[it.trade.AccountSourceID] {
+			continue
+		}
+		if req, err := sure.MapTrade(*it.trade, rs.wf.resolver); err == nil {
+			g.reserve(req)
+		}
 	}
 
 	for _, id := range accounts {
@@ -147,9 +177,19 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 			continue
 		}
 		keys := map[string][]guardTrade{}
+		var listErr error
 		for _, t := range trades {
 			if known[t.ID] {
 				continue
+			}
+			// The server filters by account, but a row for another account
+			// must never be claimed if one slips through.
+			if t.AccountID != "" && t.AccountID != id {
+				continue
+			}
+			if !hasSize(t) {
+				listErr = errTradeNoSize
+				break
 			}
 			ticker := ""
 			if t.Security != nil {
@@ -157,6 +197,12 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 			}
 			k := guardKey(t.Type, t.Date, ticker)
 			keys[k] = append(keys[k], guardTrade{id: t.ID, qty: t.Qty.Abs(), amount: t.Amount.Abs()})
+		}
+		if listErr != nil {
+			logItemError(entityTrade, listErr)
+			rs.itemError()
+			g.blocked[id] = true
+			continue
 		}
 		g.avail[id] = keys
 	}
@@ -227,40 +273,126 @@ func (g *wfGuard) isBlocked(sureAccountID, typ string) bool {
 // take returns the id of an unclaimed Sure record that matches req, and claims
 // it so one Sure record seeds at most one Wealthfolio trade.
 //
-// Trades match on type, date, ticker, and size: qty for buy and sell, amount
-// for the other types. Deposits and withdrawals match a Sure transaction on
-// type, date, and amount. Sizes are magnitudes only, never a direction, and are
-// compared at the precision Sure returned. There is no fallback to a
+// Trades match on account, type, date, ticker, and size: qty for buy and sell,
+// amount for the other types. Deposits and withdrawals match a Sure transaction
+// on account, type, date, and amount. Sizes are magnitudes only, never a
+// direction.
+//
+// Matching runs in two passes. First an exact match (decimal Equal) across all
+// candidates. Only if none is found, a rounded match, where the request is
+// rounded to the places Sure returned (Sure may display fewer places). The
+// rounded pass never takes a row whose size exactly equals a pending request
+// under the same key (see reserve), so a rounded claim cannot steal a row
+// another trade needs exactly. Zero is never rounded: a zero row matches only a
+// zero request, and a zero request only a zero row. There is no fallback to a
 // different size: a wrong claim would record the wrong Sure id and create the
 // other trade twice.
 func (g *wfGuard) take(req sure.TradeRequest) (string, bool) {
 	if g == nil {
 		return "", false
 	}
-	var keys map[string][]guardTrade
-	var k string
-	if isCashTrade(req.Type) {
-		keys, k = g.cash[req.AccountID], cashKey(req.Type, req.Date)
-	} else {
-		keys, k = g.avail[req.AccountID], guardKey(req.Type, req.Date, req.Ticker)
-	}
+	keys, k, rk := g.bucket(req)
+	want := requestSize(req)
+	g.release(rk, want)
 	cands := keys[k]
+	pick := -1
 	for i, c := range cands {
-		if sameSize(req, c) {
-			keys[k] = append(cands[:i:i], cands[i+1:]...)
-			return c.id, true
+		if c.size(req.Type).Equal(want) {
+			pick = i
+			break
 		}
 	}
-	return "", false
+	if pick < 0 {
+		for i, c := range cands {
+			got := c.size(req.Type)
+			if roundedMatch(want, got) && !g.isReserved(rk, got) {
+				pick = i
+				break
+			}
+		}
+	}
+	if pick < 0 {
+		return "", false
+	}
+	id := cands[pick].id
+	keys[k] = append(cands[:pick:pick], cands[pick+1:]...)
+	return id, true
 }
 
-// sameSize compares magnitudes: qty for buy and sell, else amount. The request
-// value is rounded to the places Sure returned, so "2.4413" matches a request
-// of 2.44134 and "$0.20" matches 0.2. A zero Sure value matches only zero.
-func sameSize(req sure.TradeRequest, c guardTrade) bool {
-	want, got := req.Amount.Abs(), c.amount
+// bucket returns the per-account candidate map, the key into it, and the
+// reservation key, which also carries the account so counts never mix
+// accounts.
+func (g *wfGuard) bucket(req sure.TradeRequest) (map[string][]guardTrade, string, string) {
+	if isCashTrade(req.Type) {
+		k := cashKey(req.Type, req.Date)
+		return g.cash[req.AccountID], k, req.AccountID + "|" + k
+	}
+	k := guardKey(req.Type, req.Date, req.Ticker)
+	return g.avail[req.AccountID], k, req.AccountID + "|" + k
+}
+
+// sizeKey is the reservation map key for a size. decimal's String trims
+// trailing zeros, so 2.0 and 2 share one key; isReserved compares with Equal.
+func sizeKey(d decimal.Decimal) string {
+	return d.Abs().String()
+}
+
+// reserve records the exact size of a request that will be processed later.
+func (g *wfGuard) reserve(req sure.TradeRequest) {
+	_, _, rk := g.bucket(req)
+	if g.reserved[rk] == nil {
+		g.reserved[rk] = map[string]int{}
+	}
+	g.reserved[rk][sizeKey(requestSize(req))]++
+}
+
+// release removes one reservation for size under rk, when one exists.
+func (g *wfGuard) release(rk string, size decimal.Decimal) {
+	if n := g.reserved[rk][sizeKey(size)]; n > 0 {
+		g.reserved[rk][sizeKey(size)] = n - 1
+	}
+}
+
+// isReserved reports whether a pending request needs a row of exactly size.
+func (g *wfGuard) isReserved(rk string, size decimal.Decimal) bool {
+	for s, n := range g.reserved[rk] {
+		if n > 0 && decimal.RequireFromString(s).Equal(size) {
+			return true
+		}
+	}
+	return false
+}
+
+// requestSize is the magnitude the request is matched on.
+func requestSize(req sure.TradeRequest) decimal.Decimal {
 	if req.Type == sure.TradeBuy || req.Type == sure.TradeSell {
-		want, got = req.Qty.Abs(), c.qty
+		return req.Qty.Abs()
+	}
+	return req.Amount.Abs()
+}
+
+// size is the magnitude of the candidate for a request of type typ.
+func (c guardTrade) size(typ string) decimal.Decimal {
+	if typ == sure.TradeBuy || typ == sure.TradeSell {
+		return c.qty
+	}
+	return c.amount
+}
+
+// roundedMatch reports whether want, rounded to the places of got, equals got.
+// Zero on either side never matches by rounding.
+func roundedMatch(want, got decimal.Decimal) bool {
+	if want.IsZero() || got.IsZero() {
+		return false
 	}
 	return want.Round(-got.Exponent()).Equal(got)
+}
+
+// hasSize reports whether a Sure trade row carries the size the guard matches
+// on: qty for buy and sell, amount for the other types.
+func hasSize(t sure.Trade) bool {
+	if t.Type == sure.TradeBuy || t.Type == sure.TradeSell {
+		return t.QtySet
+	}
+	return t.AmountSet
 }

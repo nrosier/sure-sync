@@ -33,7 +33,7 @@ func newListingSure(vals ...sure.Valuation) *listingSure {
 var valAccountMap = map[string]string{"acc-mapped": "sure-acc"}
 
 func TestValuationAdoptsExistingSameAmount(t *testing.T) {
-	ls := newListingSure(sure.Valuation{ID: "sure-val-old", Date: "2026-12-01", Amount: decimal.RequireFromString("-10"), Notes: valuationNotesForTest})
+	ls := newListingSure(sure.Valuation{ID: "sure-val-old", AccountID: "sure-acc", Date: "2026-12-01", Amount: decimal.RequireFromString("-10"), Notes: valuationNotesForTest})
 	ms := newMemStore()
 	runEngine(t, balanceExport(-1000), ls, ms, valAccountMap, false)
 	if n := ls.count("CreateValuation") + ls.count("UpdateValuation"); n != 0 {
@@ -51,7 +51,7 @@ func TestValuationAdoptsExistingSameAmount(t *testing.T) {
 }
 
 func TestValuationAdoptsExistingDifferentAmountPatches(t *testing.T) {
-	ls := newListingSure(sure.Valuation{ID: "sure-val-old", Date: "2026-12-01", Amount: decimal.RequireFromString("-7"), Notes: valuationNotesForTest})
+	ls := newListingSure(sure.Valuation{ID: "sure-val-old", AccountID: "sure-acc", Date: "2026-12-01", Amount: decimal.RequireFromString("-7"), Notes: valuationNotesForTest})
 	ms := newMemStore()
 	runEngine(t, balanceExport(-1000), ls, ms, valAccountMap, false)
 	if ls.count("CreateValuation") != 0 || ls.count("UpdateValuation") != 1 {
@@ -64,8 +64,8 @@ func TestValuationAdoptsExistingDifferentAmountPatches(t *testing.T) {
 
 func TestValuationNeverAdoptsForeignValuation(t *testing.T) {
 	ls := newListingSure(
-		sure.Valuation{ID: "opening", Date: "2026-12-01", Amount: decimal.RequireFromString("-10"), Notes: ""},
-		sure.Valuation{ID: "other-date", Date: "2024-12-03", Amount: decimal.RequireFromString("-10"), Notes: valuationNotesForTest},
+		sure.Valuation{ID: "opening", AccountID: "sure-acc", Date: "2026-12-01", Amount: decimal.RequireFromString("-10"), Notes: ""},
+		sure.Valuation{ID: "other-date", AccountID: "sure-acc", Date: "2024-12-03", Amount: decimal.RequireFromString("-10"), Notes: valuationNotesForTest},
 	)
 	runEngine(t, balanceExport(-1000), ls, newMemStore(), valAccountMap, false)
 	if n := ls.count("CreateValuation"); n != 1 {
@@ -91,7 +91,7 @@ func TestValuationListErrorFailsClosed(t *testing.T) {
 }
 
 func TestValuationAdoptDryRunReadsOnly(t *testing.T) {
-	ls := newListingSure(sure.Valuation{ID: "sure-val-old", Date: "2026-12-01", Amount: decimal.RequireFromString("-10"), Notes: valuationNotesForTest})
+	ls := newListingSure(sure.Valuation{ID: "sure-val-old", AccountID: "sure-acc", Date: "2026-12-01", Amount: decimal.RequireFromString("-10"), Notes: valuationNotesForTest})
 	ms := newMemStore()
 	runEngine(t, balanceExport(-1000), ls, ms, valAccountMap, true)
 	if ls.listed == 0 {

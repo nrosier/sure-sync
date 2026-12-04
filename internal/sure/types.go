@@ -215,12 +215,18 @@ type Trade struct {
 	Amount    decimal.Decimal `json:"amount"`
 	Fee       decimal.Decimal `json:"fee"`
 	Currency  string          `json:"currency"`
+	// QtySet and AmountSet report whether the reply carried a non-null qty or
+	// amount. An absent or null value decodes to zero, and the guard must not
+	// treat that zero as a real size.
+	QtySet    bool `json:"-"`
+	AmountSet bool `json:"-"`
 }
 
 // UnmarshalJSON decodes a Trade. A machine field (qty_decimal, price_decimal,
 // amount_decimal, fee_decimal) is used when Sure sends it; otherwise the
-// display string is parsed. An absent or null money field is zero. A blank or
-// malformed value is a DecodeError that names the field.
+// display string is parsed. An absent or null money field decodes to zero and
+// its *Set flag stays false. A blank or malformed value is a DecodeError that
+// names the field.
 func (t *Trade) UnmarshalJSON(b []byte) error {
 	var aux struct {
 		ID            string          `json:"id"`
@@ -274,6 +280,8 @@ func (t *Trade) UnmarshalJSON(b []byte) error {
 		}
 		*f.dst = d
 	}
+	out.QtySet = present(aux.Qty) || present(aux.QtyDecimal)
+	out.AmountSet = present(aux.Amount) || present(aux.AmountDecimal)
 	*t = out
 	return nil
 }
@@ -314,10 +322,13 @@ type tradeEnvelope struct {
 // amount as a display string with a currency sign ("€1,000.00");
 // UnmarshalJSON parses it.
 type Valuation struct {
-	ID     string          `json:"id"`
-	Date   string          `json:"date"`
-	Amount decimal.Decimal `json:"amount"`
-	Notes  string          `json:"notes,omitempty"`
+	ID string `json:"id"`
+	// AccountID comes from the nested account.id (or a top-level account_id).
+	// It is empty when Sure sends neither.
+	AccountID string          `json:"account_id,omitempty"`
+	Date      string          `json:"date"`
+	Amount    decimal.Decimal `json:"amount"`
+	Notes     string          `json:"notes,omitempty"`
 }
 
 // UnmarshalJSON decodes a Valuation. amount_decimal is used when Sure sends
@@ -326,6 +337,8 @@ type Valuation struct {
 func (v *Valuation) UnmarshalJSON(b []byte) error {
 	var aux struct {
 		ID            string          `json:"id"`
+		AccountID     string          `json:"account_id"`
+		Account       *Ref            `json:"account"`
 		Date          string          `json:"date"`
 		Notes         *string         `json:"notes"`
 		Amount        json.RawMessage `json:"amount"`
@@ -342,7 +355,10 @@ func (v *Valuation) UnmarshalJSON(b []byte) error {
 	if err != nil {
 		return err
 	}
-	*v = Valuation{ID: aux.ID, Date: aux.Date, Amount: amount}
+	*v = Valuation{ID: aux.ID, AccountID: aux.AccountID, Date: aux.Date, Amount: amount}
+	if v.AccountID == "" && aux.Account != nil {
+		v.AccountID = aux.Account.ID
+	}
 	if aux.Notes != nil {
 		v.Notes = *aux.Notes
 	}

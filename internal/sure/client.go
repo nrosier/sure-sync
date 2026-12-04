@@ -312,41 +312,7 @@ func (c *Client) ListTrades(ctx context.Context, accountID string) ([]Trade, err
 	if accountID == "" {
 		return nil, errors.New("sure: account ID is required to list trades")
 	}
-	var all []Trade
-	for page := 1; ; page++ {
-		q := url.Values{}
-		q.Set("account_id", accountID)
-		q.Set("page", strconv.Itoa(page))
-		q.Set("per_page", strconv.Itoa(listPageSize))
-
-		var raw map[string]json.RawMessage
-		if err := c.get(ctx, []string{"trades"}, q, &raw); err != nil {
-			return nil, err
-		}
-		rawRows, ok := raw["trades"]
-		if !ok {
-			return nil, fmt.Errorf("sure API GET %strades: response has no trades key", apiPrefix)
-		}
-		var rows []Trade
-		if err := json.Unmarshal(rawRows, &rows); err != nil {
-			return nil, decodeFailure(http.MethodGet, apiPrefix+"trades", "trades", err)
-		}
-		all = append(all, rows...)
-
-		var pg pagination
-		if rawPg, ok := raw["pagination"]; ok {
-			_ = json.Unmarshal(rawPg, &pg)
-		}
-		var more bool
-		if pg.TotalPages > 0 {
-			more = page < pg.TotalPages
-		} else {
-			more = len(rows) == listPageSize
-		}
-		if !more || len(rows) == 0 {
-			return all, nil
-		}
-	}
+	return listAllStrict[Trade](ctx, c, "trades", "trades", url.Values{"account_id": {accountID}})
 }
 
 // ListTransactions lists the transactions of one Sure account, following
@@ -358,7 +324,7 @@ func (c *Client) ListTransactions(ctx context.Context, accountID string) ([]Tran
 	if accountID == "" {
 		return nil, errors.New("sure: account ID is required to list transactions")
 	}
-	return listAll[Transaction](ctx, c, "transactions", "transactions", url.Values{"account_id": {accountID}})
+	return listAllStrict[Transaction](ctx, c, "transactions", "transactions", url.Values{"account_id": {accountID}})
 }
 
 // ListValuations lists the valuations of one Sure account, following
@@ -369,7 +335,7 @@ func (c *Client) ListValuations(ctx context.Context, accountID string) ([]Valuat
 	if accountID == "" {
 		return nil, errors.New("sure: account ID is required to list valuations")
 	}
-	return listAll[Valuation](ctx, c, "valuations", "valuations", url.Values{"account_id": {accountID}})
+	return listAllStrict[Valuation](ctx, c, "valuations", "valuations", url.Values{"account_id": {accountID}})
 }
 
 // ---------- Valuations (no delete endpoint exists) ----------
@@ -555,8 +521,20 @@ func (c *Client) recordDryRun(method, path string, body []byte) {
 
 // listAll pages through a list endpoint with per_page=100. It accepts the
 // envelope {"<key>": [...], "pagination": {"total_pages": n}} (shape assumed).
-// filter holds extra query parameters, such as account_id; it may be nil.
+// filter holds extra query parameters, such as account_id; it may be nil. A
+// missing or null key reads as an empty page; use listAllStrict where an empty
+// list would be trusted as "nothing exists".
 func listAll[T any](ctx context.Context, c *Client, resource, key string, filter url.Values) ([]T, error) {
+	return listPages[T](ctx, c, resource, key, filter, false)
+}
+
+// listAllStrict is listAll for lists the guards trust: a page whose key is
+// missing or null is an error (fail closed), never an empty list.
+func listAllStrict[T any](ctx context.Context, c *Client, resource, key string, filter url.Values) ([]T, error) {
+	return listPages[T](ctx, c, resource, key, filter, true)
+}
+
+func listPages[T any](ctx context.Context, c *Client, resource, key string, filter url.Values, strict bool) ([]T, error) {
 	var all []T
 	for page := 1; ; page++ {
 		q := url.Values{}
@@ -573,7 +551,11 @@ func listAll[T any](ctx context.Context, c *Client, resource, key string, filter
 			return nil, err
 		}
 		var items []T
-		if rawItems, ok := raw[key]; ok {
+		rawItems, ok := raw[key]
+		if strict && (!ok || !present(rawItems)) {
+			return nil, fmt.Errorf("sure API GET %s%s: response has no %s list", apiPrefix, resource, key)
+		}
+		if ok {
 			if err := json.Unmarshal(rawItems, &items); err != nil {
 				return nil, decodeFailure(http.MethodGet, apiPrefix+resource, key, err)
 			}

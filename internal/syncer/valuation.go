@@ -129,8 +129,9 @@ var _ ValuationLister = (*sure.Client)(nil)
 
 // adoptValuation finds a valuation that an earlier run created in Sure but did
 // not record, so a re-run does not create a second one (there is no valuation
-// DELETE). It matches only a valuation on the same date that carries
-// sure-sync's own notes, so a user's or Sure's own valuation is never adopted.
+// DELETE). It matches only a valuation on the same account (account.id from
+// the reply, required) and the same date that carries sure-sync's own notes,
+// so a user's or Sure's own valuation, or another account's, is never adopted.
 // A failed list is returned as an error, so the item fails closed and nothing
 // is created. It returns nil when nothing matches or the collaborator cannot
 // list valuations.
@@ -145,7 +146,9 @@ func adoptValuation(ctx context.Context, rs *runState, req sure.ValuationRequest
 	}
 	for i := range list {
 		v := list[i]
-		if v.ID != "" && v.Date == req.Date && v.Notes == req.Notes {
+		// Every sure-sync valuation shares the start date and note, so the
+		// account must match too. A row with no account id never matches.
+		if v.ID != "" && v.AccountID != "" && v.AccountID == req.AccountID && v.Date == req.Date && v.Notes == req.Notes {
 			return &v, nil
 		}
 	}
