@@ -16,6 +16,12 @@ import (
 // parent id.
 const entitySplit = "split"
 
+// entityOrphanSplit is the entity type for a Sure parent whose children could
+// not be attached and whose compensating delete also failed. The source id is
+// the Actual parent id and the stored Sure id is the orphan parent. The next
+// run deletes it before any create.
+const entityOrphanSplit = "orphan_split"
+
 // noKeptChildrenMsg is the exact error text sure.MapSplit returns when every
 // child of a split parent was excluded. Such a parent is skipped, not failed.
 const noKeptChildrenMsg = "split has no kept children"
@@ -46,6 +52,8 @@ type splitParent struct {
 // the create and update pass. Item errors are counted with itemError and never
 // stop the run.
 func syncSplitParents(ctx context.Context, rs *runState) error {
+	cleanupOrphanSplits(ctx, rs)
+
 	currencies := accountCurrencies(rs.accounts)
 	parents, present := collectSplitParents(rs.transactions)
 
@@ -148,11 +156,16 @@ func createSplit(ctx context.Context, rs *runState, sourceID string, req sure.Tr
 	if created == nil || created.ID == "" {
 		return errors.New("sure returned a transaction without an id")
 	}
-	// Known gap: if CreateSplit fails here, the parent just created stays in
-	// Sure with no children and no state row. An orphan parent may exist in Sure
-	// until the next run's case A repeats for this parent. Recommended follow-up:
-	// look up the orphan by external_id before creating, or delete it on failure.
 	if _, err := rs.deps.Sure.CreateSplit(ctx, created.ID, lines); err != nil {
+		// Compensating delete, as for a transfer pair: the parent must not stay
+		// in Sure without state. A 404 means it is already gone.
+		derr := rs.deps.Sure.DeleteTransaction(ctx, created.ID)
+		if derr != nil && !isNotFound(derr) {
+			if oerr := recordOrphanSplit(rs, sourceID, created.ID); oerr != nil {
+				return errors.New("split children failed, the compensating delete failed, and the orphan record failed")
+			}
+			return errors.New("split children failed and the compensating delete failed; orphan recorded")
+		}
 		return err
 	}
 	rs.sum.Created++
@@ -233,4 +246,47 @@ func deleteSplit(ctx context.Context, rs *runState, e state.Entity) error {
 	}
 	rs.sum.Deleted++
 	return rs.deps.Store.MarkDeleted(sourceActual, entitySplit, e.SourceID, time.Now().UTC())
+}
+
+// recordOrphanSplit stores a Sure parent that could not be removed, so the next
+// run deletes it before creating anything.
+func recordOrphanSplit(rs *runState, sourceID, sureID string) error {
+	return rs.deps.Store.UpsertEntity(state.Entity{
+		Source:       sourceActual,
+		EntityType:   entityOrphanSplit,
+		SourceID:     sourceID,
+		SureID:       sureID,
+		PayloadHash:  "",
+		LastSyncedAt: time.Now().UTC(),
+	})
+}
+
+// cleanupOrphanSplits deletes the Sure parents left by an earlier failed split
+// create. A 404 counts as done. A failed delete keeps the orphan row and counts
+// one error. In dry-run each orphan counts as a would-delete and nothing is
+// called or written.
+func cleanupOrphanSplits(ctx context.Context, rs *runState) {
+	orphans, err := rs.deps.Store.ListEntities(sourceActual, entityOrphanSplit, false)
+	if err != nil {
+		logItemError(entityOrphanSplit)
+		rs.itemError()
+		return
+	}
+	for _, o := range orphans {
+		if !rs.writeOK() {
+			rs.sum.Deleted++
+			continue
+		}
+		if err := rs.deps.Sure.DeleteTransaction(ctx, o.SureID); err != nil && !isNotFound(err) {
+			logItemError(entityOrphanSplit)
+			rs.itemError()
+			continue
+		}
+		if err := rs.deps.Store.MarkDeleted(sourceActual, entityOrphanSplit, o.SourceID, time.Now().UTC()); err != nil {
+			logItemError(entityOrphanSplit)
+			rs.itemError()
+			continue
+		}
+		rs.sum.Deleted++
+	}
 }
