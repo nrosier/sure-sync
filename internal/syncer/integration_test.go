@@ -565,10 +565,24 @@ func (m *integSureMock) createTransaction(w http.ResponseWriter, body []byte) {
 		integWriteError(w, http.StatusUnprocessableEntity, "invalid nature")
 		return
 	}
+	if integBlankName(req) {
+		integWriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": "validation_failed", "message": "Transaction could not be created",
+			"errors": []string{"Name can't be blank"},
+		})
+		return
+	}
 	t := &integTx{id: m.nextID(), externalID: req.ExternalID}
 	m.applyTx(t, req, amount)
 	m.txs[t.id] = t
 	integWriteJSON(w, http.StatusCreated, m.txJSON(t))
+}
+
+// integBlankName reports whether live Sure would reject the request with
+// "Name can't be blank". Transfer legs are named by Sure itself, so only a
+// request without a transfer link needs a name.
+func integBlankName(req integTxWire) bool {
+	return strings.TrimSpace(req.Name) == "" && req.TransferAccountID == ""
 }
 
 func (m *integSureMock) updateTransaction(w http.ResponseWriter, id string, body []byte) {
@@ -990,6 +1004,58 @@ func TestIntegrationDryRunWritesNothing(t *testing.T) {
 	if sum.Created == 0 {
 		t.Fatalf("dry-run counted no planned creates: %s", sum)
 	}
+	if n := len(h.mock.takeMutations()); n != 0 {
+		t.Fatalf("dry-run sent %d mutating requests, want 0", n)
+	}
+	for _, table := range []string{"sync_entities", "sync_pairs", "sync_runs"} {
+		if n := integRowCount(t, h.dbPath, table); n != 0 {
+			t.Fatalf("dry-run wrote %d rows to %s, want 0", n, table)
+		}
+	}
+}
+
+// blankPayeeSplit clears the payee of the fixture's split parent, as in the
+// five live parents that failed with "Name can't be blank".
+func blankPayeeSplit(t *testing.T, h *integHarness) {
+	t.Helper()
+	idx := h.reader.indexOf(t, "txn-split-parent")
+	txs := append([]actual.Transaction(nil), h.reader.export.Transactions...)
+	txs[idx].Payee = nil
+	h.reader.export.Transactions = txs
+}
+
+func (h *integHarness) splitParentName() string {
+	h.t.Helper()
+	e, found, err := h.store.GetEntity(sourceActual, entitySplit, "txn-split-parent")
+	if err != nil || !found {
+		h.t.Fatalf("no split state entity (err=%v)", err)
+	}
+	id := e.SureID
+	h.mock.mu.Lock()
+	defer h.mock.mu.Unlock()
+	return h.mock.txs[id].name
+}
+
+func TestIntegrationBlankPayeeSplitSucceeds(t *testing.T) {
+	h := newIntegHarness(t, false)
+	blankPayeeSplit(t, h)
+
+	h.run(false)
+	if got := h.splitParentName(); got != "Test Shop" {
+		t.Fatalf("split parent name = %q, want the common child payee", got)
+	}
+	h.mock.takeMutations()
+	second := h.run(false)
+	if second.Created != 0 || second.Updated != 0 || second.Deleted != 0 {
+		t.Fatalf("run 2 wrote something on an unchanged budget: %s", second)
+	}
+}
+
+func TestIntegrationBlankPayeeSplitDryRunWritesNothing(t *testing.T) {
+	h := newIntegHarness(t, true)
+	blankPayeeSplit(t, h)
+
+	h.run(true)
 	if n := len(h.mock.takeMutations()); n != 0 {
 		t.Fatalf("dry-run sent %d mutating requests, want 0", n)
 	}
