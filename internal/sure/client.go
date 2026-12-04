@@ -302,6 +302,54 @@ func (c *Client) DeleteTrade(ctx context.Context, id string) error {
 	return c.write(ctx, http.MethodDelete, []string{"trades", id}, nil, nil, nil)
 }
 
+// ListTrades lists the trades of one Sure account, following pagination with
+// GET /api/v1/trades?account_id=...&per_page=100 (TradeCollection, openapi.yaml
+// line 3317). It is a read and reaches the server even in dry-run mode. Only
+// ID, AccountID, Date, Type and the security ticker are returned; amounts, qty,
+// price, fee and notes are never decoded from the list.
+func (c *Client) ListTrades(ctx context.Context, accountID string) ([]Trade, error) {
+	if accountID == "" {
+		return nil, errors.New("sure: account ID is required to list trades")
+	}
+	var all []Trade
+	for page := 1; ; page++ {
+		q := url.Values{}
+		q.Set("account_id", accountID)
+		q.Set("page", strconv.Itoa(page))
+		q.Set("per_page", strconv.Itoa(listPageSize))
+
+		var raw map[string]json.RawMessage
+		if err := c.get(ctx, []string{"trades"}, q, &raw); err != nil {
+			return nil, err
+		}
+		var rows []tradeListRow
+		if rawRows, ok := raw["trades"]; ok {
+			if err := json.Unmarshal(rawRows, &rows); err != nil {
+				return nil, fmt.Errorf("sure API GET %strades: decode trades failed", apiPrefix)
+			}
+		}
+		for _, r := range rows {
+			all = append(all, Trade{
+				ID: r.ID, AccountID: r.AccountID, Date: r.Date, Type: r.Type, Security: r.Security,
+			})
+		}
+
+		var pg pagination
+		if rawPg, ok := raw["pagination"]; ok {
+			_ = json.Unmarshal(rawPg, &pg)
+		}
+		var more bool
+		if pg.TotalPages > 0 {
+			more = page < pg.TotalPages
+		} else {
+			more = len(rows) == listPageSize
+		}
+		if !more || len(rows) == 0 {
+			return all, nil
+		}
+	}
+}
+
 // ---------- Valuations (no delete endpoint exists) ----------
 
 // CreateValuation sends POST /api/v1/valuations. The top-level "upsert" key is

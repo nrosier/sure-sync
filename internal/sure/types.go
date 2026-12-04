@@ -191,16 +191,35 @@ type Split struct {
 	Children      []Transaction `json:"children"`
 }
 
-// Trade is a Sure investment trade as returned by the API.
+// Trade is a Sure investment trade as returned by the API. AccountID, Type and
+// Security are read by ListTrades; the spec's Trade schema (openapi.yaml line
+// 3223) does not list them, so they are optional on the wire.
 type Trade struct {
-	ID       string          `json:"id"`
-	Date     string          `json:"date"`
-	Type     string          `json:"type"`
-	Qty      decimal.Decimal `json:"qty"`
-	Price    decimal.Decimal `json:"price"`
-	Amount   decimal.Decimal `json:"amount"`
-	Fee      decimal.Decimal `json:"fee"`
-	Currency string          `json:"currency"`
+	ID        string          `json:"id"`
+	AccountID string          `json:"account_id"`
+	Date      string          `json:"date"`
+	Type      string          `json:"type"`
+	Security  *TradeSecurity  `json:"security"`
+	Qty       decimal.Decimal `json:"qty"`
+	Price     decimal.Decimal `json:"price"`
+	Amount    decimal.Decimal `json:"amount"`
+	Fee       decimal.Decimal `json:"fee"`
+	Currency  string          `json:"currency"`
+}
+
+// TradeSecurity is the security a trade refers to. Only the ticker is read.
+type TradeSecurity struct {
+	Ticker string `json:"ticker"`
+}
+
+// tradeListRow is one row of GET /api/v1/trades. It has no amount, qty, price,
+// fee, or notes fields, so those values are never decoded from a list response.
+type tradeListRow struct {
+	ID        string         `json:"id"`
+	AccountID string         `json:"account_id"`
+	Date      string         `json:"date"`
+	Type      string         `json:"type"`
+	Security  *TradeSecurity `json:"security"`
 }
 
 // TradeRequest is the body of POST /api/v1/trades.
