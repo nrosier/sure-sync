@@ -10,7 +10,19 @@ import (
 	"sure-sync/internal/domain"
 	"sure-sync/internal/state"
 	"sure-sync/internal/sure"
+	"sure-sync/internal/wealthfolio"
 )
+
+// WFReader reads activities from Wealthfolio. *wealthfolio.Client satisfies
+// it. Implementations must never write to Wealthfolio.
+type WFReader interface {
+	SearchActivities(ctx context.Context) ([]wealthfolio.Activity, error)
+}
+
+// CategoryResolver finds a Sure category id by name in Sure's category list. It
+// is a pure lookup: it never creates a category. found is false when no
+// category has the name.
+type CategoryResolver func(name string, list []sure.Category) (id string, found bool)
 
 // Reader reads a budget export from Actual Budget. *actual.HelperReader
 // satisfies it. Implementations must never write to Actual Budget.
@@ -71,6 +83,21 @@ type Deps struct {
 	ExcludeCategories []string
 	// StartDate is the first day to sync, YYYY-MM-DD (SPEC §7.7).
 	StartDate string
+
+	// WFReader reads Wealthfolio activities. A nil WFReader disables the
+	// Wealthfolio stage.
+	WFReader WFReader
+	// WFAccountMap maps a Wealthfolio account id to a Sure account UUID (W1).
+	WFAccountMap map[string]string
+	// WFTransferMap maps a Wealthfolio account id to the Actual account id that
+	// is its bank side (WF-D1).
+	WFTransferMap map[string]string
+	// InvestmentTaxCategory is the Sure category name for tax expenses (WF-D3).
+	// Empty selects "Investment Taxes".
+	InvestmentTaxCategory string
+	// CategoryResolver looks up the tax category by name. Nil selects a
+	// case-insensitive name match on a top-level category.
+	CategoryResolver CategoryResolver
 }
 
 // Engine runs one reconciliation pass.
@@ -102,6 +129,7 @@ func defaultStages() []stage {
 		// engine-T8 fills split parents and transfer pairs.
 		{name: "split_parents", run: syncSplitParents},
 		{name: "transfer_pairs", run: syncTransferPairs},
+		{name: "wealthfolio", run: syncWealthfolioActivities},
 		{name: "deletions", run: noopStage},
 	}
 }
@@ -129,6 +157,9 @@ type runState struct {
 	resolver sure.Resolver
 	// skippedAccounts holds Actual account ids with no AccountMap entry.
 	skippedAccounts map[string]bool
+
+	// wf holds the Wealthfolio rows read, mapped, and matched before the stages.
+	wf wfState
 
 	sum Summary
 }
@@ -177,11 +208,23 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (Summary, error) {
 	}
 	rs.export = export
 
+	if e.deps.WFReader != nil {
+		rows, err := e.deps.WFReader.SearchActivities(ctx)
+		if err != nil {
+			return e.fail(rs, runID, "read wealthfolio", err)
+		}
+		rs.wf.enabled = true
+		rs.wf.rows = rows
+	}
+
 	if err := e.mapDomain(rs); err != nil {
 		return e.fail(rs, runID, "map", err)
 	}
 	if err := e.resolveAccounts(ctx, rs); err != nil {
 		return e.fail(rs, runID, "resolve accounts", err)
+	}
+	if err := prepareWealthfolio(rs); err != nil {
+		return e.fail(rs, runID, "map wealthfolio", err)
 	}
 
 	for _, st := range e.stages {
