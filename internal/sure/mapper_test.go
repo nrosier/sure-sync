@@ -3,6 +3,8 @@ package sure
 import (
 	"encoding/json"
 	"os"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -319,5 +321,80 @@ func TestMapNoNetworkImport(t *testing.T) {
 	}
 	if strings.Contains(string(src), "net/http") {
 		t.Error("mapper.go must not import net/http")
+	}
+}
+
+func splitKids(names ...string) []domain.Transaction {
+	kids := make([]domain.Transaction, 0, len(names))
+	for i, n := range names {
+		kids = append(kids, domain.Transaction{
+			SourceID: "c-" + strconv.Itoa(i), AccountSourceID: "act-acc-1", Name: n,
+			Amount: decimal.RequireFromString("25"), Nature: domain.NatureExpense, Currency: "EUR",
+		})
+	}
+	return kids
+}
+
+func splitParentWithName(name string) domain.Transaction {
+	p := baseTx()
+	p.Amount = decimal.RequireFromString("50")
+	p.Name = name
+	return p
+}
+
+func TestMapSplitParentPayeeUnchanged(t *testing.T) {
+	req, _, err := MapSplit(splitParentWithName("Parent Payee"), splitKids("Aldi", "Delhaize"), mapperResolver())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if req.Name != "Parent Payee" {
+		t.Errorf("parent name = %q, want the parent payee", req.Name)
+	}
+	plain, err := MapTransaction(splitParentWithName("Parent Payee"), mapperResolver())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(req, plain) {
+		t.Errorf("split parent request differs from the plain mapping: %+v vs %+v", req, plain)
+	}
+}
+
+func TestMapSplitBlankPayeeUsesCommonChildName(t *testing.T) {
+	req, _, err := MapSplit(splitParentWithName(""), splitKids("Aldi", "Aldi"), mapperResolver())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if req.Name != "Aldi" {
+		t.Errorf("parent name = %q, want Aldi", req.Name)
+	}
+}
+
+func TestMapSplitBlankPayeeFallbackName(t *testing.T) {
+	cases := map[string][]string{
+		"children differ":     {"Aldi", "Delhaize"},
+		"one child blank":     {"Aldi", ""},
+		"all children blank":  {"", ""},
+		"whitespace children": {" ", " "},
+	}
+	for label, names := range cases {
+		req, _, err := MapSplit(splitParentWithName(""), splitKids(names...), mapperResolver())
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", label, err)
+		}
+		if req.Name != "Split transaction" {
+			t.Errorf("%s: parent name = %q, want Split transaction", label, req.Name)
+		}
+	}
+}
+
+func TestMapTransactionBlankNameUnchanged(t *testing.T) {
+	tx := baseTx()
+	tx.Name = ""
+	req, err := MapTransaction(tx, mapperResolver())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if req.Name != "" {
+		t.Errorf("normal transaction name = %q, want it left blank", req.Name)
 	}
 }
