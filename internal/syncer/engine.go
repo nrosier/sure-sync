@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -98,6 +99,22 @@ type Deps struct {
 	// CategoryResolver looks up the tax category by name. Nil selects a
 	// case-insensitive name match on a top-level category.
 	CategoryResolver CategoryResolver
+
+	// BackupDir is where Run writes a state backup before any Sure write. Empty
+	// disables the backup. It is never written in dry-run. The Store must
+	// implement Backuper when BackupDir is set.
+	BackupDir string
+	// BackupKeep is the number of backups to keep. Zero or less selects 14.
+	BackupKeep int
+}
+
+// defaultBackupKeep is used when Deps.BackupKeep is not set.
+const defaultBackupKeep = 14
+
+// Backuper writes a consistent copy of the state store. *state.Store satisfies
+// it.
+type Backuper interface {
+	Backup(dir string, keep int, now time.Time) (string, error)
 }
 
 // Engine runs one reconciliation pass.
@@ -192,6 +209,13 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (Summary, error) {
 		sum:             Summary{DryRun: dryRun},
 	}
 
+	if rs.writeOK() && e.deps.BackupDir != "" {
+		if err := e.backup(); err != nil {
+			rs.sum.Status = StatusFailed
+			return rs.sum, fmt.Errorf("backup: %w", err)
+		}
+	}
+
 	var runID int64
 	if rs.writeOK() {
 		id, err := e.deps.Store.StartRun(time.Now().UTC())
@@ -241,6 +265,21 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (Summary, error) {
 		return rs.sum, err
 	}
 	return rs.sum, nil
+}
+
+// backup writes one state backup. A store that cannot back up is an error, so
+// no write happens without a backup.
+func (e *Engine) backup() error {
+	b, ok := e.deps.Store.(Backuper)
+	if !ok {
+		return errors.New("state store cannot back up")
+	}
+	keep := e.deps.BackupKeep
+	if keep < 1 {
+		keep = defaultBackupKeep
+	}
+	_, err := b.Backup(e.deps.BackupDir, keep, time.Now().UTC())
+	return err
 }
 
 // fail marks the run failed, records it when writes are allowed, and returns
