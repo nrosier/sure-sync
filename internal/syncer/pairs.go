@@ -29,14 +29,17 @@ type transferPair struct {
 	legB domain.Transaction
 }
 
-// mappedPair is a transfer pair with both legs mapped to Sure requests.
+// mappedPair is a transfer pair with both legs mapped to Sure requests. source
+// is the sync_pairs source the pair is stored under ("actual" or
+// "wealthfolio").
 type mappedPair struct {
-	pair transferPair
-	reqA sure.TransactionRequest
-	reqB sure.TransactionRequest
-	accA string
-	accB string
-	hash string
+	source string
+	pair   transferPair
+	reqA   sure.TransactionRequest
+	reqB   sure.TransactionRequest
+	accA   string
+	accB   string
+	hash   string
 }
 
 // syncTransferPairs reconciles bank-to-bank transfer pairs against Sure (SPEC
@@ -60,7 +63,7 @@ func syncTransferPairs(ctx context.Context, rs *runState) error {
 		}
 	}
 
-	syncGonePairs(ctx, rs, linked)
+	syncGonePairs(ctx, rs, sourceActual, func(p state.Pair) bool { return linked[p.PairID] >= 2 })
 	return nil
 }
 
@@ -117,7 +120,13 @@ func syncOnePair(ctx context.Context, rs *runState, p transferPair, currencies m
 	if err != nil {
 		return err
 	}
-	stored, found, err := rs.deps.Store.GetPair(sourceActual, p.id)
+	return reconcilePair(ctx, rs, mp)
+}
+
+// reconcilePair applies cases A to C to one mapped pair, keyed by mp.source and
+// the pair id in sync_pairs. Both Actual and Wealthfolio pairs use it.
+func reconcilePair(ctx context.Context, rs *runState, mp mappedPair) error {
+	stored, found, err := rs.deps.Store.GetPair(mp.source, mp.pair.id)
 	if err != nil {
 		return err
 	}
@@ -156,7 +165,7 @@ func mapPair(p transferPair, r sure.Resolver, currencies map[string]string) (map
 	if err != nil {
 		return mappedPair{}, err
 	}
-	return mappedPair{pair: p, reqA: reqA, reqB: reqB, accA: reqA.AccountID, accB: reqB.AccountID, hash: hash}, nil
+	return mappedPair{source: sourceActual, pair: p, reqA: reqA, reqB: reqB, accA: reqA.AccountID, accB: reqB.AccountID, hash: hash}, nil
 }
 
 // createPair creates both legs (case A). State is written only after both legs
@@ -245,7 +254,7 @@ func replacePair(ctx context.Context, rs *runState, stored state.Pair, mp mapped
 		rs.sum.Updated++
 		return nil
 	}
-	if err := deletePairLegs(ctx, rs, stored); err != nil {
+	if err := deletePairLegs(ctx, rs, mp.source, stored); err != nil {
 		return err
 	}
 	idA, idB, err := createPairLegs(ctx, rs, mp)
@@ -259,21 +268,22 @@ func replacePair(ctx context.Context, rs *runState, stored state.Pair, mp mapped
 	return nil
 }
 
-// syncGonePairs applies case D to each stored pair that is no longer linked in
-// the export: fewer than two linked rows remain for its id. A pair that is
-// linked but ineligible is still in the export and is never deleted here.
-func syncGonePairs(ctx context.Context, rs *runState, linked map[string]int) {
-	stored, err := rs.deps.Store.ListPairs(sourceActual, false)
+// syncGonePairs applies case D to each stored pair of the source for which keep
+// reports false. For Actual, keep reports whether the pair is still linked in
+// the export (two linked rows remain for its id); a pair that is linked but
+// ineligible is still in the export and is never deleted here.
+func syncGonePairs(ctx context.Context, rs *runState, source string, keep func(state.Pair) bool) {
+	stored, err := rs.deps.Store.ListPairs(source, false)
 	if err != nil {
 		logItemError(entityTransferPair)
 		rs.itemError()
 		return
 	}
 	for _, p := range stored {
-		if linked[p.PairID] >= 2 {
+		if keep(p) {
 			continue
 		}
-		if err := removePair(ctx, rs, p); err != nil {
+		if err := removePair(ctx, rs, source, p); err != nil {
 			logItemError(entityTransferPair)
 			rs.itemError()
 		}
@@ -281,13 +291,13 @@ func syncGonePairs(ctx context.Context, rs *runState, linked map[string]int) {
 }
 
 // removePair deletes a stored pair that is gone from the source (case D).
-func removePair(ctx context.Context, rs *runState, p state.Pair) error {
+func removePair(ctx context.Context, rs *runState, source string, p state.Pair) error {
 	logRemoved(entityTransferPair)
 	if !rs.writeOK() {
 		rs.sum.Deleted++
 		return nil
 	}
-	if err := deletePairLegs(ctx, rs, p); err != nil {
+	if err := deletePairLegs(ctx, rs, source, p); err != nil {
 		return err
 	}
 	rs.sum.Deleted++
@@ -297,19 +307,19 @@ func removePair(ctx context.Context, rs *runState, p state.Pair) error {
 // deletePairLegs deletes both stored legs in Sure. A 404 on a leg counts as
 // done. A non-404 failure stops before the state is written, so the next run
 // retries both legs. The pair is marked deleted only after both legs are gone.
-func deletePairLegs(ctx context.Context, rs *runState, p state.Pair) error {
+func deletePairLegs(ctx context.Context, rs *runState, source string, p state.Pair) error {
 	for _, id := range []string{p.SureIDA, p.SureIDB} {
 		if err := rs.deps.Sure.DeleteTransaction(ctx, id); err != nil && !isNotFound(err) {
 			return err
 		}
 	}
-	return rs.deps.Store.MarkPairDeleted(sourceActual, p.PairID)
+	return rs.deps.Store.MarkPairDeleted(source, p.PairID)
 }
 
 // pairState builds the sync_pairs row for a mapped pair and its Sure ids.
 func pairState(mp mappedPair, sureA, sureB string) state.Pair {
 	return state.Pair{
-		Source:       sourceActual,
+		Source:       mp.source,
 		PairID:       mp.pair.id,
 		LegASourceID: mp.pair.legA.SourceID,
 		LegBSourceID: mp.pair.legB.SourceID,

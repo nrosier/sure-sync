@@ -13,6 +13,7 @@ import (
 	"sure-sync/internal/actual"
 	"sure-sync/internal/config"
 	"sure-sync/internal/syncer"
+	"sure-sync/internal/wealthfolio"
 )
 
 // fakeReader satisfies syncer.Reader without touching Actual Budget.
@@ -359,5 +360,129 @@ func TestDryRunSelectsReadOnlyStore(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(statePath)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("state directory exists after dry-run wiring (stat err = %v)", err)
+	}
+}
+
+// fakeWFReader satisfies syncer.WFReader without touching Wealthfolio.
+type fakeWFReader struct{}
+
+func (fakeWFReader) SearchActivities(context.Context) ([]wealthfolio.Activity, error) {
+	return nil, nil
+}
+
+// wfTestToken is a token-shaped value that must never appear in wiring errors.
+const wfTestToken = "tok-wf9-secret-value"
+
+// wfTestConfig returns a config with Wealthfolio MCP settings and maps set.
+func wfTestConfig() config.Config {
+	return config.Config{
+		Wealthfolio: config.WealthfolioConfig{
+			MCPURL:   "https://wf.example.invalid/mcp",
+			MCPToken: wfTestToken,
+		},
+		WealthfolioAccountMap:  map[string]string{"wf-acct-1": "11111111-2222-3333-4444-555555555555"},
+		WealthfolioTransferMap: map[string]string{"wf-acct-1": "actual-acct-1"},
+		InvestmentTaxCategory:  "Investment Taxes",
+	}
+}
+
+func TestWiringOffWithoutWealthfolioMap(t *testing.T) {
+	cfg := wfTestConfig()
+	cfg.WealthfolioAccountMap = nil
+	deps := syncer.Deps{}
+	if err := wireWealthfolio(&deps, cfg, wealthfolioReaderBuilder); err != nil {
+		t.Fatalf("wireWealthfolio: %v", err)
+	}
+	if deps.WFReader != nil {
+		t.Fatal("WFReader is set without wealthfolio_account_map; the stage must stay off")
+	}
+	if deps.WFAccountMap != nil || deps.WFTransferMap != nil {
+		t.Fatal("Wealthfolio maps were copied into deps while the stage is off")
+	}
+}
+
+func TestWiringOnWithWealthfolioMap(t *testing.T) {
+	cfg := wfTestConfig()
+	// The fake builder stands in for the MCP client; the production builder is
+	// checked separately below.
+	fakeBuild := func(config.Config) (syncer.WFReader, error) { return fakeWFReader{}, nil }
+	deps := syncer.Deps{}
+	if err := wireWealthfolio(&deps, cfg, fakeBuild); err != nil {
+		t.Fatalf("wireWealthfolio: %v", err)
+	}
+	if deps.WFReader == nil {
+		t.Fatal("WFReader is nil with a valid wealthfolio_account_map")
+	}
+	if deps.WFAccountMap["wf-acct-1"] != cfg.WealthfolioAccountMap["wf-acct-1"] || len(deps.WFAccountMap) != 1 {
+		t.Fatalf("WFAccountMap = %v, want a copy of the configured map", deps.WFAccountMap)
+	}
+	if deps.WFTransferMap["wf-acct-1"] != "actual-acct-1" || len(deps.WFTransferMap) != 1 {
+		t.Fatalf("WFTransferMap = %v, want a copy of the configured map", deps.WFTransferMap)
+	}
+
+	// The production builder builds a real client from valid settings without
+	// any network call, so it must yield a non-nil reader.
+	r, err := wealthfolioReaderBuilder(cfg)
+	if err != nil {
+		t.Fatalf("wealthfolioReaderBuilder: %v", err)
+	}
+	if r == nil {
+		t.Fatal("production builder returned nil reader with a valid map")
+	}
+}
+
+func TestWiringPassesTaxCategory(t *testing.T) {
+	cfg := wfTestConfig()
+	cfg.InvestmentTaxCategory = config.DefaultInvestmentTaxCategory
+	deps := syncer.Deps{}
+	if err := wireWealthfolio(&deps, cfg, func(config.Config) (syncer.WFReader, error) {
+		return fakeWFReader{}, nil
+	}); err != nil {
+		t.Fatalf("wireWealthfolio: %v", err)
+	}
+	if deps.InvestmentTaxCategory != "Investment Taxes" {
+		t.Fatalf("InvestmentTaxCategory = %q, want the default \"Investment Taxes\"", deps.InvestmentTaxCategory)
+	}
+
+	cfg.InvestmentTaxCategory = "Custom Tax"
+	deps = syncer.Deps{}
+	if err := wireWealthfolio(&deps, cfg, func(config.Config) (syncer.WFReader, error) {
+		return fakeWFReader{}, nil
+	}); err != nil {
+		t.Fatalf("wireWealthfolio: %v", err)
+	}
+	if deps.InvestmentTaxCategory != "Custom Tax" {
+		t.Fatalf("InvestmentTaxCategory = %q, want \"Custom Tax\"", deps.InvestmentTaxCategory)
+	}
+}
+
+func TestWiringDoesNotEchoToken(t *testing.T) {
+	// A bad URL makes wealthfolio.New fail. Its error must not carry the token.
+	cfg := wfTestConfig()
+	cfg.Wealthfolio.MCPURL = "ftp://wf.example.invalid/mcp"
+	deps := syncer.Deps{}
+	err := wireWealthfolio(&deps, cfg, wealthfolioReaderBuilder)
+	if err == nil {
+		t.Fatal("expected an invalid MCP URL to fail wiring")
+	}
+	if strings.Contains(err.Error(), wfTestToken) {
+		t.Fatalf("wiring error %q echoes the token", err)
+	}
+	if !strings.HasPrefix(err.Error(), "build wealthfolio reader: ") {
+		t.Fatalf("wiring error %q does not name the stage", err)
+	}
+	if deps.WFReader != nil {
+		t.Fatal("WFReader was set after a failed build")
+	}
+
+	// A valid URL with a blank token must also fail without echoing anything.
+	cfg = wfTestConfig()
+	cfg.Wealthfolio.MCPToken = "   "
+	err = wireWealthfolio(&deps, cfg, wealthfolioReaderBuilder)
+	if err == nil {
+		t.Fatal("expected a blank token to fail wiring")
+	}
+	if strings.Contains(err.Error(), wfTestToken) {
+		t.Fatalf("wiring error %q echoes the token", err)
 	}
 }
