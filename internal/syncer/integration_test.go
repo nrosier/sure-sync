@@ -60,6 +60,7 @@ type integValuation struct {
 	id        string
 	accountID string
 	date      string
+	notes     string
 	amount    decimal.Decimal
 }
 
@@ -105,6 +106,7 @@ type integSureMock struct {
 	tags       []sure.Tag
 	valuations map[string]*integValuation
 	txs        map[string]*integTx
+	trades     map[string]*integTrade
 	mutations  []integMutation
 }
 
@@ -113,6 +115,7 @@ func newIntegSureMock(accounts []sure.Account) *integSureMock {
 		accounts:   append([]sure.Account(nil), accounts...),
 		valuations: map[string]*integValuation{},
 		txs:        map[string]*integTx{},
+		trades:     map[string]*integTrade{},
 	}
 }
 
@@ -163,6 +166,14 @@ func (m *integSureMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.listTags(w)
 	case len(segs) == 1 && segs[0] == "tags" && post:
 		m.createTag(w, body)
+	case len(segs) == 1 && segs[0] == "valuations" && get:
+		m.listValuations(w, r.URL.Query().Get("account_id"))
+	case len(segs) == 1 && segs[0] == "trades" && get:
+		m.listTrades(w, r.URL.Query().Get("account_id"))
+	case len(segs) == 1 && segs[0] == "trades" && post:
+		m.createTrade(w, body)
+	case len(segs) == 1 && segs[0] == "transactions" && get:
+		m.listTransactions(w, r.URL.Query().Get("account_id"))
 	case len(segs) == 1 && segs[0] == "valuations" && post:
 		m.createValuation(w, body)
 	case len(segs) == 2 && segs[0] == "valuations" && patch:
@@ -276,8 +287,145 @@ func (m *integSureMock) createTag(w http.ResponseWriter, body []byte) {
 	integWriteJSON(w, http.StatusCreated, tag)
 }
 
+// integDisplay renders a value the way Sure displays money: a currency sign,
+// comma thousands separators, two places, and a leading minus ("-€1,234.50").
+func integDisplay(d decimal.Decimal, currency string) string {
+	sign := ""
+	if d.IsNegative() {
+		sign = "-"
+		d = d.Neg()
+	}
+	sym := map[string]string{"EUR": "€", "USD": "$"}[currency]
+	whole, frac, _ := strings.Cut(d.StringFixed(2), ".")
+	var b strings.Builder
+	for i, r := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	return sign + sym + b.String() + "." + frac
+}
+
+// integValuationJSON renders a valuation as Sure does: amount is a display
+// string with no machine decimal field.
 func integValuationJSON(v *integValuation) map[string]any {
-	return map[string]any{"id": v.id, "date": v.date, "amount": v.amount.StringFixed(2)}
+	return map[string]any{
+		"id": v.id, "date": v.date, "amount": integDisplay(v.amount, "EUR"), "currency": "EUR",
+		"kind": "reconciliation", "notes": v.notes, "account": map[string]any{"id": v.accountID},
+	}
+}
+
+func (m *integSureMock) listValuations(w http.ResponseWriter, accountID string) {
+	out := []map[string]any{}
+	for _, v := range m.valuations {
+		if v.accountID == accountID {
+			out = append(out, integValuationJSON(v))
+		}
+	}
+	integWriteJSON(w, http.StatusOK, map[string]any{"valuations": out, "pagination": map[string]int{"total_pages": 1}})
+}
+
+// integTrade is a trade the mock holds. Deposits and withdrawals are stored as
+// transactions instead, as Sure does.
+type integTrade struct {
+	id, accountID, date, label, ticker, currency string
+	qty, price, amount, fee                      decimal.Decimal
+}
+
+// integTradeJSON renders a trade as Sure does: money as display strings, qty as
+// a plain decimal, fee_decimal as the only machine field, no "type" key, and the
+// activity in investment_activity_label.
+func integTradeJSON(t *integTrade) map[string]any {
+	return map[string]any{
+		"id": t.id, "date": t.date, "currency": t.currency, "notes": nil,
+		"qty": t.qty.String(), "price": integDisplay(t.price, t.currency),
+		"amount": integDisplay(t.amount, t.currency), "fee": integDisplay(t.fee, t.currency),
+		"fee_decimal": t.fee.String(), "investment_activity_label": t.label,
+		"account":  map[string]any{"id": t.accountID, "name": "Test", "account_type": "investment"},
+		"security": map[string]any{"id": "sec-" + t.ticker, "ticker": t.ticker},
+	}
+}
+
+func (m *integSureMock) listTrades(w http.ResponseWriter, accountID string) {
+	out := []map[string]any{}
+	for _, t := range m.trades {
+		if t.accountID == accountID {
+			out = append(out, integTradeJSON(t))
+		}
+	}
+	integWriteJSON(w, http.StatusOK, map[string]any{"trades": out, "pagination": map[string]int{"total_pages": 1}})
+}
+
+func (m *integSureMock) listTransactions(w http.ResponseWriter, accountID string) {
+	out := []map[string]any{}
+	for _, t := range m.txs {
+		if t.accountID == accountID {
+			out = append(out, m.txJSON(t))
+		}
+	}
+	integWriteJSON(w, http.StatusOK, map[string]any{"transactions": out, "pagination": map[string]int{"total_pages": 1}})
+}
+
+// createTrade stores a trade. A deposit or withdrawal becomes a transaction
+// with no external_id and is answered with a trade-shaped body, as Sure does.
+func (m *integSureMock) createTrade(w http.ResponseWriter, body []byte) {
+	var env struct {
+		Trade struct {
+			AccountID string `json:"account_id"`
+			Date      string `json:"date"`
+			Type      string `json:"type"`
+			Qty       string `json:"qty"`
+			Price     string `json:"price"`
+			Amount    string `json:"amount"`
+			Fee       string `json:"fee"`
+			Currency  string `json:"currency"`
+			Ticker    string `json:"ticker"`
+		} `json:"trade"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil || !m.knownAccount(env.Trade.AccountID) {
+		integWriteError(w, http.StatusUnprocessableEntity, "invalid trade")
+		return
+	}
+	req := env.Trade
+	dec := func(s string) decimal.Decimal {
+		d, err := decimal.NewFromString(s)
+		if err != nil {
+			return decimal.Zero
+		}
+		return d
+	}
+	if req.Type == sure.TradeDeposit || req.Type == sure.TradeWithdrawal {
+		nature := sure.NatureIncome
+		if req.Type == sure.TradeWithdrawal {
+			nature = sure.NatureExpense
+		}
+		tx := &integTx{
+			id: m.nextID(), accountID: req.AccountID, date: req.Date, currency: req.Currency,
+			nature: nature, name: "cash", amount: dec(req.Amount),
+		}
+		m.txs[tx.id] = tx
+		integWriteJSON(w, http.StatusCreated, map[string]any{
+			"id": tx.id, "date": tx.date, "amount": integDisplay(tx.amount.Neg(), tx.currency), "currency": tx.currency,
+		})
+		return
+	}
+	if req.Ticker == "" {
+		integWriteError(w, http.StatusUnprocessableEntity, "security required")
+		return
+	}
+	label := strings.ToUpper(req.Type[:1]) + req.Type[1:]
+	qty, price := dec(req.Qty), dec(req.Price)
+	amount := qty.Mul(price)
+	if req.Type != sure.TradeBuy && req.Type != sure.TradeSell {
+		amount = dec(req.Amount)
+	}
+	t := &integTrade{
+		id: m.nextID(), accountID: req.AccountID, date: req.Date, label: label, ticker: req.Ticker,
+		currency: req.Currency, qty: qty, price: price, amount: amount, fee: dec(req.Fee),
+	}
+	m.trades[t.id] = t
+	integWriteJSON(w, http.StatusCreated, integTradeJSON(t))
 }
 
 func (m *integSureMock) createValuation(w http.ResponseWriter, body []byte) {
@@ -286,6 +434,7 @@ func (m *integSureMock) createValuation(w http.ResponseWriter, body []byte) {
 			AccountID string `json:"account_id"`
 			Amount    string `json:"amount"`
 			Date      string `json:"date"`
+			Notes     string `json:"notes"`
 		} `json:"valuation"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -297,7 +446,10 @@ func (m *integSureMock) createValuation(w http.ResponseWriter, body []byte) {
 		integWriteError(w, http.StatusUnprocessableEntity, "invalid valuation")
 		return
 	}
-	v := &integValuation{id: m.nextID(), accountID: env.Valuation.AccountID, date: env.Valuation.Date, amount: amount}
+	v := &integValuation{
+		id: m.nextID(), accountID: env.Valuation.AccountID, date: env.Valuation.Date,
+		notes: env.Valuation.Notes, amount: amount,
+	}
 	m.valuations[v.id] = v
 	integWriteJSON(w, http.StatusCreated, integValuationJSON(v))
 }
@@ -338,14 +490,22 @@ func (m *integSureMock) txJSON(t *integTx) map[string]any {
 	if t.parentID != "" {
 		parent = map[string]any{"id": t.parentID, "name": ""}
 	}
+	var ext any
+	if t.externalID != "" {
+		ext = t.externalID
+	}
 	return map[string]any{
 		"id":             t.id,
 		"date":           t.date,
+		"amount":         integDisplay(t.amount, t.currency),
 		"amount_decimal": t.amount.StringFixed(2),
 		"currency":       t.currency,
 		"nature":         t.nature,
+		"classification": t.nature,
 		"name":           t.name,
 		"notes":          t.notes,
+		"external_id":    ext,
+		"account":        map[string]any{"id": t.accountID},
 		"category":       cat,
 		"tags":           []any{},
 		"excluded":       false,

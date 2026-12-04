@@ -43,7 +43,7 @@ func syncCategories(ctx context.Context, rs *runState) error {
 	claimed := make(map[string]bool, len(rs.sureCategories))
 	for _, c := range append(groups, children...) {
 		if err := syncOneCategory(ctx, rs, c, claimed); err != nil {
-			logItemError(entityCategory)
+			logItemError(entityCategory, err)
 			rs.itemError()
 		}
 	}
@@ -154,7 +154,7 @@ func syncTags(ctx context.Context, rs *runState) error {
 	for _, name := range tagNamesInUse(rs) {
 		seen[strings.ToLower(name)] = true
 		if err := syncOneTag(ctx, rs, name); err != nil {
-			logItemError(entityTag)
+			logItemError(entityTag, err)
 			rs.itemError()
 		}
 	}
@@ -241,7 +241,7 @@ func syncOneTag(ctx context.Context, rs *runState, name string) error {
 func markRemoved(rs *runState, entityType string, present map[string]bool) {
 	stored, err := rs.deps.Store.ListEntities(sourceActual, entityType, false)
 	if err != nil {
-		logItemError(entityType)
+		logItemError(entityType, err)
 		rs.itemError()
 		return
 	}
@@ -254,7 +254,7 @@ func markRemoved(rs *runState, entityType string, present map[string]bool) {
 			continue
 		}
 		if err := rs.deps.Store.MarkDeleted(sourceActual, entityType, e.SourceID, time.Now().UTC()); err != nil {
-			logItemError(entityType)
+			logItemError(entityType, err)
 			rs.itemError()
 		}
 	}
@@ -277,7 +277,23 @@ func logRemoved(entity string) {
 	slog.Info("removed from source: marked deleted locally, Sure unchanged", "entity", entity)
 }
 
-// logItemError records one failed item. It logs the entity kind only.
-func logItemError(entity string) {
-	slog.Error("sync item failed", "entity", entity)
+// logItemError records one failed item with the entity kind and the reason.
+// For a Sure API error it logs the method, path, HTTP status, and the response
+// body as the client already holds it (JSON only, at most 300 characters, API
+// key redacted). Any other error is logged by its text: client and decode
+// errors name a field, never a value, and never carry the API key.
+func logItemError(entity string, err error) {
+	attrs := []any{"entity", entity}
+	var apiErr *sure.APIError
+	switch {
+	case err == nil:
+	case errors.As(err, &apiErr):
+		attrs = append(attrs, "method", apiErr.Method, "path", apiErr.Path, "status", apiErr.Status)
+		if apiErr.Message != "" {
+			attrs = append(attrs, "body", apiErr.Message)
+		}
+	default:
+		attrs = append(attrs, "error", err.Error())
+	}
+	slog.Error("sync item failed", attrs...)
 }

@@ -71,7 +71,7 @@ func syncSplitParents(ctx context.Context, rs *runState) error {
 			rs.sum.Skipped++
 			noKids++
 		case err != nil:
-			logItemError(entitySplit)
+			logItemError(entitySplit, err)
 			rs.itemError()
 		}
 	}
@@ -214,7 +214,7 @@ func updateSplit(ctx context.Context, rs *runState, sourceID, sureID string, req
 func syncDeletedSplits(ctx context.Context, rs *runState, present map[string]bool) {
 	stored, err := rs.deps.Store.ListEntities(sourceActual, entitySplit, false)
 	if err != nil {
-		logItemError(entitySplit)
+		logItemError(entitySplit, err)
 		rs.itemError()
 		return
 	}
@@ -223,7 +223,7 @@ func syncDeletedSplits(ctx context.Context, rs *runState, present map[string]boo
 			continue
 		}
 		if err := deleteSplit(ctx, rs, e); err != nil {
-			logItemError(entitySplit)
+			logItemError(entitySplit, err)
 			rs.itemError()
 		}
 	}
@@ -268,7 +268,7 @@ func recordOrphanSplit(rs *runState, sourceID, sureID string) error {
 func cleanupOrphanSplits(ctx context.Context, rs *runState) {
 	orphans, err := rs.deps.Store.ListEntities(sourceActual, entityOrphanSplit, false)
 	if err != nil {
-		logItemError(entityOrphanSplit)
+		logItemError(entityOrphanSplit, err)
 		rs.itemError()
 		return
 	}
@@ -278,12 +278,12 @@ func cleanupOrphanSplits(ctx context.Context, rs *runState) {
 			continue
 		}
 		if err := rs.deps.Sure.DeleteTransaction(ctx, o.SureID); err != nil && !isNotFound(err) {
-			logItemError(entityOrphanSplit)
+			logItemError(entityOrphanSplit, err)
 			rs.itemError()
 			continue
 		}
 		if err := rs.deps.Store.MarkDeleted(sourceActual, entityOrphanSplit, o.SourceID, time.Now().UTC()); err != nil {
-			logItemError(entityOrphanSplit)
+			logItemError(entityOrphanSplit, err)
 			rs.itemError()
 			continue
 		}
