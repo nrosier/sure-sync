@@ -219,32 +219,26 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 	return g
 }
 
-// blockAmbiguous blocks, before any create, each account where a pending
-// request has no exact candidate and more than one unreserved candidate that
-// rounds to it. It ignores claims made during the run, which only remove
-// candidates, so it can block more than take would, never less (fail closed).
-// One item error is counted per blocked account.
+// blockAmbiguous runs the real assignment (take: exact pass, then the rounded
+// pass with its ambiguity rule) over the pending requests, in processing order,
+// on a copy of the guard. If any request is ambiguous, its account is blocked
+// on the real guard before any create, with one item error per blocked scope.
+// Because the real run applies the same rules in the same order to the same
+// candidates, the two cannot disagree: an account that passes here never
+// reaches an ambiguity in take. The simulation can still block an account that
+// a different claim order would have resolved (over-blocking), never one
+// that would have been matched wrongly. To clear a block, fix the duplicate or
+// rename one of the rounded Sure rows, then re-run.
 func (g *wfGuard) blockAmbiguous(rs *runState, pending []sure.TradeRequest) {
+	sim := g.clone()
 	for _, req := range pending {
-		if g.isBlocked(req.AccountID, req.Type) {
+		if sim.isBlocked(req.AccountID, req.Type) {
 			continue
 		}
-		keys, k, rk := g.bucket(req)
-		want := requestSize(req)
-		exact, rounded := false, 0
-		for _, c := range keys[k] {
-			got := c.size(req.Type)
-			if got.Equal(want) {
-				exact = true
-				break
-			}
-			if roundedMatch(want, got) && !g.isReserved(rk, got) {
-				rounded++
-			}
-		}
-		if exact || rounded < 2 {
+		if _, _, err := sim.take(req); err == nil {
 			continue
 		}
+		// sim.take blocked the scope on the copy; mirror it on the real guard.
 		if isCashTrade(req.Type) {
 			g.blockedCash[req.AccountID] = true
 		} else {
@@ -253,6 +247,41 @@ func (g *wfGuard) blockAmbiguous(rs *runState, pending []sure.TradeRequest) {
 		logItemError(tradeEntity(req.Type), ambiguousErr(req))
 		rs.itemError()
 	}
+}
+
+// clone deep-copies the parts of the guard that take reads and writes.
+func (g *wfGuard) clone() *wfGuard {
+	c := &wfGuard{
+		avail:       copyBuckets(g.avail),
+		cash:        copyBuckets(g.cash),
+		blocked:     map[string]bool{},
+		blockedCash: map[string]bool{},
+		reserved:    map[string]map[string]int{},
+	}
+	for k, v := range g.blocked {
+		c.blocked[k] = v
+	}
+	for k, v := range g.blockedCash {
+		c.blockedCash[k] = v
+	}
+	for k, m := range g.reserved {
+		c.reserved[k] = map[string]int{}
+		for s, n := range m {
+			c.reserved[k][s] = n
+		}
+	}
+	return c
+}
+
+func copyBuckets(in map[string]map[string][]guardTrade) map[string]map[string][]guardTrade {
+	out := make(map[string]map[string][]guardTrade, len(in))
+	for acct, keys := range in {
+		out[acct] = make(map[string][]guardTrade, len(keys))
+		for k, rows := range keys {
+			out[acct][k] = append([]guardTrade(nil), rows...)
+		}
+	}
+	return out
 }
 
 // ambiguousErr names the request by its key fields only.

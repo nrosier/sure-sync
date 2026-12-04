@@ -264,7 +264,7 @@ func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
 				continue
 			}
 			if err := syncOneTrade(ctx, rs, *it.trade); err != nil {
-				logItemError(entityTrade, err)
+				logItemError(tradeEntity(string(it.trade.Type)), err)
 				rs.itemError()
 			}
 			continue
