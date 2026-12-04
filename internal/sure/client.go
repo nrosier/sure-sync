@@ -149,7 +149,7 @@ func (c *Client) DryRunOperations() []Operation {
 
 // Accounts lists every Sure account, following pagination.
 func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
-	return listAll[Account](ctx, c, "accounts", "accounts")
+	return listAll[Account](ctx, c, "accounts", "accounts", nil)
 }
 
 // Account fetches one Sure account by ID (GET /api/v1/accounts/{id}).
@@ -165,7 +165,7 @@ func (c *Client) Account(ctx context.Context, id string) (*Account, error) {
 
 // Categories lists every Sure category, following pagination.
 func (c *Client) Categories(ctx context.Context) ([]Category, error) {
-	return listAll[Category](ctx, c, "categories", "categories")
+	return listAll[Category](ctx, c, "categories", "categories", nil)
 }
 
 // CreateCategory creates a category. A nil ParentID creates a top-level category.
@@ -304,9 +304,10 @@ func (c *Client) DeleteTrade(ctx context.Context, id string) error {
 
 // ListTrades lists the trades of one Sure account, following pagination with
 // GET /api/v1/trades?account_id=...&per_page=100 (TradeCollection, openapi.yaml
-// line 3317). It is a read and reaches the server even in dry-run mode. Only
-// ID, AccountID, Date, Type and the security ticker are returned; amounts, qty,
-// price, fee and notes are never decoded from the list.
+// line 3317). It is a read and reaches the server even in dry-run mode. Rows
+// are decoded by Trade.UnmarshalJSON: display-string money is parsed and Type
+// comes from investment_activity_label. A row that does not decode fails the
+// whole list (fail closed), so the caller never sees a partial or empty list.
 func (c *Client) ListTrades(ctx context.Context, accountID string) ([]Trade, error) {
 	if accountID == "" {
 		return nil, errors.New("sure: account ID is required to list trades")
@@ -322,17 +323,15 @@ func (c *Client) ListTrades(ctx context.Context, accountID string) ([]Trade, err
 		if err := c.get(ctx, []string{"trades"}, q, &raw); err != nil {
 			return nil, err
 		}
-		var rows []tradeListRow
-		if rawRows, ok := raw["trades"]; ok {
-			if err := json.Unmarshal(rawRows, &rows); err != nil {
-				return nil, fmt.Errorf("sure API GET %strades: decode trades failed", apiPrefix)
-			}
+		rawRows, ok := raw["trades"]
+		if !ok {
+			return nil, fmt.Errorf("sure API GET %strades: response has no trades key", apiPrefix)
 		}
-		for _, r := range rows {
-			all = append(all, Trade{
-				ID: r.ID, AccountID: r.AccountID, Date: r.Date, Type: r.Type, Security: r.Security,
-			})
+		var rows []Trade
+		if err := json.Unmarshal(rawRows, &rows); err != nil {
+			return nil, decodeFailure(http.MethodGet, apiPrefix+"trades", "trades", err)
 		}
+		all = append(all, rows...)
 
 		var pg pagination
 		if rawPg, ok := raw["pagination"]; ok {
@@ -348,6 +347,29 @@ func (c *Client) ListTrades(ctx context.Context, accountID string) ([]Trade, err
 			return all, nil
 		}
 	}
+}
+
+// ListTransactions lists the transactions of one Sure account, following
+// pagination with GET /api/v1/transactions?account_id=...&per_page=100. It is a
+// read and reaches the server even in dry-run mode. Sure stores deposit and
+// withdrawal trades as transactions, so the duplicate-trade guard reads them
+// here. A row that does not decode fails the whole list (fail closed).
+func (c *Client) ListTransactions(ctx context.Context, accountID string) ([]Transaction, error) {
+	if accountID == "" {
+		return nil, errors.New("sure: account ID is required to list transactions")
+	}
+	return listAll[Transaction](ctx, c, "transactions", "transactions", url.Values{"account_id": {accountID}})
+}
+
+// ListValuations lists the valuations of one Sure account, following
+// pagination with GET /api/v1/valuations?account_id=...&per_page=100. It is a
+// read and reaches the server even in dry-run mode. A row that does not decode
+// fails the whole list (fail closed).
+func (c *Client) ListValuations(ctx context.Context, accountID string) ([]Valuation, error) {
+	if accountID == "" {
+		return nil, errors.New("sure: account ID is required to list valuations")
+	}
+	return listAll[Valuation](ctx, c, "valuations", "valuations", url.Values{"account_id": {accountID}})
 }
 
 // ---------- Valuations (no delete endpoint exists) ----------
@@ -461,7 +483,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 				return nil
 			}
 			if err := json.Unmarshal(respBody, out); err != nil {
-				return fmt.Errorf("sure API %s %s: decode response failed", method, path)
+				return decodeFailure(method, path, "response", err)
 			}
 			return nil
 		}
@@ -486,6 +508,17 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		c.sleep(wait)
 	}
 	return lastErr
+}
+
+// decodeFailure builds the error for a 2xx body that could not be decoded. A
+// DecodeError is wrapped, so the field name is kept; other JSON errors are not,
+// because their text can quote part of the body.
+func decodeFailure(method, path, what string, err error) error {
+	var de *DecodeError
+	if errors.As(err, &de) {
+		return fmt.Errorf("sure API %s %s: decode %s failed: %w", method, path, what, de)
+	}
+	return fmt.Errorf("sure API %s %s: decode %s failed", method, path, what)
 }
 
 // errorMessage returns the response body only when it is valid JSON, truncated
@@ -522,10 +555,16 @@ func (c *Client) recordDryRun(method, path string, body []byte) {
 
 // listAll pages through a list endpoint with per_page=100. It accepts the
 // envelope {"<key>": [...], "pagination": {"total_pages": n}} (shape assumed).
-func listAll[T any](ctx context.Context, c *Client, resource, key string) ([]T, error) {
+// filter holds extra query parameters, such as account_id; it may be nil.
+func listAll[T any](ctx context.Context, c *Client, resource, key string, filter url.Values) ([]T, error) {
 	var all []T
 	for page := 1; ; page++ {
 		q := url.Values{}
+		for k, vs := range filter {
+			for _, v := range vs {
+				q.Add(k, v)
+			}
+		}
 		q.Set("page", strconv.Itoa(page))
 		q.Set("per_page", strconv.Itoa(listPageSize))
 
@@ -536,7 +575,7 @@ func listAll[T any](ctx context.Context, c *Client, resource, key string) ([]T, 
 		var items []T
 		if rawItems, ok := raw[key]; ok {
 			if err := json.Unmarshal(rawItems, &items); err != nil {
-				return nil, fmt.Errorf("sure API GET %s%s: decode %s failed", apiPrefix, resource, key)
+				return nil, decodeFailure(http.MethodGet, apiPrefix+resource, key, err)
 			}
 		}
 		all = append(all, items...)
