@@ -4,8 +4,6 @@
 package domain
 
 import (
-	"time"
-
 	"github.com/shopspring/decimal"
 )
 
@@ -104,6 +102,10 @@ type Trade struct {
 	Source   string // "wealthfolio"
 	SourceID string
 
+	// AccountSourceID is the Wealthfolio account id this trade came from.
+	// The syncer resolves it to a Sure account via account_map.
+	AccountSourceID string
+
 	Type      TradeType
 	AccountID string // Sure account UUID after mapping
 
@@ -111,8 +113,17 @@ type Trade struct {
 	Price decimal.Decimal
 	Fee   decimal.Decimal
 
+	// Amount is the gross amount in the account's currency, used by dividend
+	// and interest trades.
+	Amount decimal.Decimal
+
+	// Notes is free text kept local. It is not sent to Sure, whose trade
+	// endpoint returns null for notes.
+	Notes string
+
 	Currency string
-	Date     time.Time
+	// Date is a plain calendar date, YYYY-MM-DD in the source's calendar.
+	Date string
 
 	// Ticker is set for listed securities; ManualTicker for unlisted ones.
 	Ticker       string
