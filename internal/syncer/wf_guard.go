@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -41,6 +42,10 @@ const (
 // errNoCashLister is the item error logged when the Sure collaborator cannot
 // list transactions, so deposits and withdrawals cannot be checked.
 var errNoCashLister = errors.New("sure client cannot list transactions: deposits and withdrawals are not checked")
+
+// errGuardAmbiguous is the item error for a request that more than one unclaimed
+// Sure row matches only by rounding. The account is blocked for the run.
+var errGuardAmbiguous = errors.New("sure trade guard: request matches more than one Sure row by rounding; account blocked")
 
 // errTradeNoSize is the item error for a Sure trade row whose size cannot be
 // compared: a buy or sell without qty, or another type without amount. The
@@ -159,12 +164,14 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 	}
 	// Reserve the exact size of every trade that may reach take this run (no
 	// live state row). A trade that fails to map simply reserves nothing.
+	var pending []sure.TradeRequest
 	for _, it := range items {
 		if it.trade == nil || live[it.trade.SourceID] || !afterStartDate(it.date, rs.deps.StartDate) || rs.wf.unmapped[it.trade.AccountSourceID] {
 			continue
 		}
 		if req, err := sure.MapTrade(*it.trade, rs.wf.resolver); err == nil {
 			g.reserve(req)
+			pending = append(pending, req)
 		}
 	}
 
@@ -208,7 +215,49 @@ func buildWFGuard(ctx context.Context, rs *runState, items []wfItem) *wfGuard {
 	}
 
 	g.buildCash(ctx, rs, cashAccounts, known)
+	g.blockAmbiguous(rs, pending)
 	return g
+}
+
+// blockAmbiguous blocks, before any create, each account where a pending
+// request has no exact candidate and more than one unreserved candidate that
+// rounds to it. It ignores claims made during the run, which only remove
+// candidates, so it can block more than take would, never less (fail closed).
+// One item error is counted per blocked account.
+func (g *wfGuard) blockAmbiguous(rs *runState, pending []sure.TradeRequest) {
+	for _, req := range pending {
+		if g.isBlocked(req.AccountID, req.Type) {
+			continue
+		}
+		keys, k, rk := g.bucket(req)
+		want := requestSize(req)
+		exact, rounded := false, 0
+		for _, c := range keys[k] {
+			got := c.size(req.Type)
+			if got.Equal(want) {
+				exact = true
+				break
+			}
+			if roundedMatch(want, got) && !g.isReserved(rk, got) {
+				rounded++
+			}
+		}
+		if exact || rounded < 2 {
+			continue
+		}
+		if isCashTrade(req.Type) {
+			g.blockedCash[req.AccountID] = true
+		} else {
+			g.blocked[req.AccountID] = true
+		}
+		logItemError(tradeEntity(req.Type), ambiguousErr(req))
+		rs.itemError()
+	}
+}
+
+// ambiguousErr names the request by its key fields only.
+func ambiguousErr(req sure.TradeRequest) error {
+	return fmt.Errorf("%w: type=%s date=%s ticker=%s", errGuardAmbiguous, req.Type, req.Date, req.Ticker)
 }
 
 // buildCash fills g.cash from Sure's transaction list. Only transactions that
@@ -287,9 +336,9 @@ func (g *wfGuard) isBlocked(sureAccountID, typ string) bool {
 // zero request, and a zero request only a zero row. There is no fallback to a
 // different size: a wrong claim would record the wrong Sure id and create the
 // other trade twice.
-func (g *wfGuard) take(req sure.TradeRequest) (string, bool) {
+func (g *wfGuard) take(req sure.TradeRequest) (string, bool, error) {
 	if g == nil {
-		return "", false
+		return "", false, nil
 	}
 	keys, k, rk := g.bucket(req)
 	want := requestSize(req)
@@ -303,20 +352,34 @@ func (g *wfGuard) take(req sure.TradeRequest) (string, bool) {
 		}
 	}
 	if pick < 0 {
+		matches := 0
 		for i, c := range cands {
 			got := c.size(req.Type)
 			if roundedMatch(want, got) && !g.isReserved(rk, got) {
-				pick = i
-				break
+				if matches == 0 {
+					pick = i
+				}
+				matches++
 			}
+		}
+		if matches > 1 {
+			// More than one row rounds to the request: picking one would depend
+			// on the reply order and could orphan the right row. Block the
+			// account for the rest of this run (fail closed).
+			if isCashTrade(req.Type) {
+				g.blockedCash[req.AccountID] = true
+			} else {
+				g.blocked[req.AccountID] = true
+			}
+			return "", false, ambiguousErr(req)
 		}
 	}
 	if pick < 0 {
-		return "", false
+		return "", false, nil
 	}
 	id := cands[pick].id
 	keys[k] = append(cands[:pick:pick], cands[pick+1:]...)
-	return id, true
+	return id, true, nil
 }
 
 // bucket returns the per-account candidate map, the key into it, and the

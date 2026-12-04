@@ -151,11 +151,11 @@ func TestGuardZeroMatchesOnlyZero(t *testing.T) {
 	g := &wfGuard{avail: map[string]map[string][]guardTrade{}, cash: map[string]map[string][]guardTrade{}, reserved: map[string]map[string]int{}}
 	k := guardKey(sure.TradeInterest, "2026-12-03", "X")
 	g.avail["acc"] = map[string][]guardTrade{k: {{id: "small", amount: decimal.RequireFromString("0.4")}, {id: "zero", amount: decimal.Zero}}}
-	id, ok := g.take(sure.TradeRequest{AccountID: "acc", Type: sure.TradeInterest, Date: "2026-12-03", Ticker: "X"})
+	id, ok, _ := g.take(sure.TradeRequest{AccountID: "acc", Type: sure.TradeInterest, Date: "2026-12-03", Ticker: "X"})
 	if !ok || id != "zero" {
 		t.Fatalf("take = %q, %v; want the zero row", id, ok)
 	}
-	if _, ok := g.take(sure.TradeRequest{AccountID: "acc", Type: sure.TradeInterest, Date: "2026-12-03", Ticker: "X"}); ok {
+	if _, ok, _ := g.take(sure.TradeRequest{AccountID: "acc", Type: sure.TradeInterest, Date: "2026-12-03", Ticker: "X"}); ok {
 		t.Fatal("a second zero request matched the 0.4 row")
 	}
 }
@@ -264,5 +264,61 @@ func TestCashTradeDeleteUsesTransactions(t *testing.T) {
 	}
 	if e, _ := st.entity(sourceWealthfolio, entityCashTrade, "d-gone"); !e.IsDeleted {
 		t.Error("removed deposit not marked deleted")
+	}
+}
+
+// Two rows both round to a request: the guard fails closed in either reply
+// order, creates nothing for the account, and counts one item error.
+func TestGuardAmbiguousRoundedMatchFailsClosed(t *testing.T) {
+	for _, order := range [][]string{{"2.2", "2.21"}, {"2.21", "2.2"}} {
+		st := newWFStore()
+		gs := newGuardSure()
+		gs.existing["sure-inv"] = []sure.Trade{
+			guardRow(t, "sure-"+order[0], "sure-inv", "2026-12-03", order[0]),
+			guardRow(t, "sure-"+order[1], "sure-inv", "2026-12-03", order[1]),
+		}
+		deps := wfDeps(gs.wfSure, st, wfExport(),
+			wfBuy("a-1", "wf-inv", "2026-12-03", "2.2113", "10"),
+			wfBuy("a-2", "wf-inv", "2026-12-03", "2.2049", "10"))
+		deps.Sure = gs
+		sum := runWF(t, deps, false)
+		if sum.Created != 0 || len(gs.trades) != 0 || sum.Errors != 1 || st.dataWrites() != 0 {
+			t.Fatalf("order %v: created=%d errors=%d writes=%d, want 0, 1, 0", order, sum.Created, sum.Errors, st.dataWrites())
+		}
+	}
+}
+
+// A single rounded candidate still matches as before.
+func TestGuardSingleRoundedCandidateStillMatches(t *testing.T) {
+	st := newWFStore()
+	gs := newGuardSure()
+	gs.existing["sure-inv"] = []sure.Trade{guardRow(t, "sure-2.21", "sure-inv", "2026-12-03", "2.21")}
+	deps := wfDeps(gs.wfSure, st, wfExport(), wfBuy("a-1", "wf-inv", "2026-12-03", "2.2113", "10"))
+	deps.Sure = gs
+	if sum := runWF(t, deps, false); sum.Created != 0 || sum.Errors != 0 {
+		t.Fatalf("created=%d errors=%d, want 0, 0", sum.Created, sum.Errors)
+	}
+	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.21" {
+		t.Fatalf("seeded %q, want sure-2.21", e.SureID)
+	}
+}
+
+// An ambiguous request blocks its account before any create, so an earlier
+// dated trade on the same account is not created either.
+func TestGuardAmbiguousBlocksEarlierTrades(t *testing.T) {
+	st := newWFStore()
+	gs := newGuardSure()
+	gs.existing["sure-inv"] = []sure.Trade{
+		guardRow(t, "sure-2.2", "sure-inv", "2026-12-05", "2.2"),
+		guardRow(t, "sure-2.21", "sure-inv", "2026-12-05", "2.21"),
+	}
+	deps := wfDeps(gs.wfSure, st, wfExport(),
+		wfBuy("a-0", "wf-inv", "2026-12-03", "5", "10"),
+		wfBuy("a-1", "wf-inv", "2026-12-05", "2.2113", "10"),
+		wfBuy("a-2", "wf-inv", "2026-12-05", "2.2049", "10"))
+	deps.Sure = gs
+	sum := runWF(t, deps, false)
+	if sum.Created != 0 || len(gs.trades) != 0 || sum.Errors != 1 || st.dataWrites() != 0 {
+		t.Fatalf("created=%d errors=%d writes=%d, want 0, 1, 0", sum.Created, sum.Errors, st.dataWrites())
 	}
 }
