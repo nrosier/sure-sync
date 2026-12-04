@@ -1,0 +1,7 @@
+.git
+.env*
+config.yaml
+data/
+tools/
+*.md
+.claude
