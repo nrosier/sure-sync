@@ -30,6 +30,10 @@ const externalIDPrefix = "actual:"
 // valuationNotes is the note sure-sync writes on reconciliation valuations.
 const valuationNotes = "sure-sync reconciliation"
 
+// splitFallbackName names a split parent with a blank payee when its children
+// do not share one payee name.
+const splitFallbackName = "Split transaction"
+
 // dateLayout is the only accepted date format.
 const dateLayout = "2006-01-02"
 
@@ -112,6 +116,10 @@ func MapSplit(parent domain.Transaction, children []domain.Transaction, r Resolv
 		return TransactionRequest{}, nil, err
 	}
 
+	if strings.TrimSpace(parentReq.Name) == "" {
+		parentReq.Name = splitParentName(children)
+	}
+
 	lines := make([]SplitLine, 0, len(children))
 	childSum := decimal.Zero
 	for _, c := range children {
@@ -144,6 +152,23 @@ func MapSplit(parent domain.Transaction, children []domain.Transaction, r Resolv
 		return TransactionRequest{}, nil, errors.New("split children do not sum to parent")
 	}
 	return parentReq, lines, nil
+}
+
+// splitParentName names a split parent whose payee is blank, because Sure
+// rejects a blank name. It is the children's payee name when every child has
+// the same non-blank one, otherwise splitFallbackName. A parent with a payee
+// never reaches it, so its request and hash are unchanged.
+func splitParentName(children []domain.Transaction) string {
+	if len(children) == 0 {
+		return splitFallbackName
+	}
+	name := strings.TrimSpace(children[0].Name)
+	for _, c := range children {
+		if name == "" || strings.TrimSpace(c.Name) != name {
+			return splitFallbackName
+		}
+	}
+	return children[0].Name
 }
 
 // MapValuation maps a reconciliation valuation for an account.
