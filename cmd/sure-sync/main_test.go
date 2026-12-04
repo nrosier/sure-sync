@@ -456,6 +456,23 @@ func TestWiringPassesTaxCategory(t *testing.T) {
 	}
 }
 
+func TestDefaultBackupDirWiring(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Config{StateDBPath: filepath.Join(dir, "data", "sync_state.db")}
+	rb := func(string, config.Config) (syncer.Reader, error) { return fakeReader{}, nil }
+	sb := func(config.Config, bool) (syncer.Sure, error) { return fakeSure{}, nil }
+	stb := func(string, bool) (storeHandle, error) { return fakeStore{closed: new(bool)}, nil }
+
+	deps, closeStore, err := buildDeps(cfg, dir, false, rb, sb, stb)
+	if err != nil {
+		t.Fatalf("buildDeps: %v", err)
+	}
+	defer func() { _ = closeStore() }()
+	if want := filepath.Join(dir, "data", "backups"); deps.BackupDir != want {
+		t.Fatalf("BackupDir = %q, want %q", deps.BackupDir, want)
+	}
+}
+
 func TestWiringDoesNotEchoToken(t *testing.T) {
 	// A bad URL makes wealthfolio.New fail. Its error must not carry the token.
 	cfg := wfTestConfig()

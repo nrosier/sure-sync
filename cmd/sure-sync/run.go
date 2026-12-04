@@ -241,8 +241,15 @@ func buildDeps(
 		ExcludeAccounts:   cfg.ExcludeAccounts,
 		ExcludeCategories: cfg.ExcludeCategories,
 		StartDate:         cfg.StartDate,
+		BackupDir:         defaultBackupDir(cfg),
 	}
 	return deps, store.Close, nil
+}
+
+// defaultBackupDir is the state backup directory: <data dir>/backups, where
+// the data dir is the directory of the state database.
+func defaultBackupDir(cfg config.Config) string {
+	return filepath.Join(filepath.Dir(cfg.StateDBPath), "backups")
 }
 
 // helperReaderBuilder is the production reader builder.
@@ -357,6 +364,7 @@ var engineStages = map[string]bool{
 	"read budget":      true,
 	"map":              true,
 	"resolve accounts": true,
+	"backup":           true,
 	"start run":        true,
 	"finish run":       true,
 	"categories":       true,
