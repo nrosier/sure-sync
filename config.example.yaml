@@ -6,3 +6,11 @@ account_map:
   "<actual-account-id>": "<sure-account-uuid>"
 actual_currency:
   "<actual-account-id>": "EUR"
+# Map each Wealthfolio account id to the Sure account UUID its trades post to. A non-empty map needs WF_MCP_URL and WF_MCP_TOKEN in the environment.
+wealthfolio_account_map:
+  "<wealthfolio-account-id>": "<sure-account-uuid>"
+# Map each Wealthfolio account id to the Actual account id on its bank side. Both values are opaque ids, not UUIDs.
+wealthfolio_transfer_map:
+  "<wealthfolio-account-id>": "<actual-account-id>"
+# Category for investment tax entries. Defaults to "Investment Taxes" when unset.
+investment_tax_category: "Investment Taxes"

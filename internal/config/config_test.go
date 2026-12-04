@@ -247,3 +247,166 @@ start_date: 2026-01-01
 		t.Errorf("StartDate = %q, want env value %q", cfg.StartDate, fakeStartDate)
 	}
 }
+
+const (
+	fakeWFMCPURL   = "https://wf.example.test/mcp"
+	fakeWFMCPToken = "fake-token-not-real"
+)
+
+func TestWealthfolioMapsLoadFromYAML(t *testing.T) {
+	path := writeYAML(t, `
+wealthfolio_account_map:
+  wf-account-1: `+fakeUUID+`
+wealthfolio_transfer_map:
+  wf-account-1: actual-bank-account-1
+investment_tax_category: Tax Lots
+`)
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+		"WF_MCP_URL":    fakeWFMCPURL,
+		"WF_MCP_TOKEN":  fakeWFMCPToken,
+	})
+
+	cfg, err := Load(path, env)
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if got := cfg.WealthfolioAccountMap["wf-account-1"]; got != fakeUUID {
+		t.Errorf("WealthfolioAccountMap entry = %q, want %q", got, fakeUUID)
+	}
+	if got := cfg.WealthfolioTransferMap["wf-account-1"]; got != "actual-bank-account-1" {
+		t.Errorf("WealthfolioTransferMap entry = %q, want actual-bank-account-1", got)
+	}
+	if cfg.InvestmentTaxCategory != "Tax Lots" {
+		t.Errorf("InvestmentTaxCategory = %q, want Tax Lots", cfg.InvestmentTaxCategory)
+	}
+}
+
+func TestWealthfolioAccountMapRejectsNonUUID(t *testing.T) {
+	const badValue = "not-a-uuid-value"
+	path := writeYAML(t, `
+wealthfolio_account_map:
+  wf-account-1: `+badValue+`
+`)
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+		"WF_MCP_URL":    fakeWFMCPURL,
+		"WF_MCP_TOKEN":  fakeWFMCPToken,
+	})
+
+	_, err := Load(path, env)
+	if err == nil {
+		t.Fatal("expected error for non-UUID wealthfolio_account_map value, got nil")
+	}
+	if !strings.Contains(err.Error(), "wealthfolio_account_map") {
+		t.Errorf("error %q should name wealthfolio_account_map", err.Error())
+	}
+	if strings.Contains(err.Error(), badValue) {
+		t.Errorf("error %q echoes the wealthfolio_account_map value", err.Error())
+	}
+}
+
+func TestWealthfolioNeedsMCPWhenMapped(t *testing.T) {
+	path := writeYAML(t, `
+wealthfolio_account_map:
+  wf-account-1: `+fakeUUID+`
+`)
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+	})
+
+	_, err := Load(path, env)
+	if err == nil {
+		t.Fatal("expected error when MCP settings are missing, got nil")
+	}
+	if !strings.Contains(err.Error(), "WF_MCP_URL") || !strings.Contains(err.Error(), "WF_MCP_TOKEN") {
+		t.Errorf("error %q should name WF_MCP_URL and WF_MCP_TOKEN", err.Error())
+	}
+}
+
+func TestWealthfolioTaxCategoryDefault(t *testing.T) {
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+	})
+
+	cfg, err := Load("", env)
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.InvestmentTaxCategory != "Investment Taxes" {
+		t.Errorf("InvestmentTaxCategory = %q, want default %q", cfg.InvestmentTaxCategory, "Investment Taxes")
+	}
+}
+
+func TestWealthfolioTaxCategoryBlankRejected(t *testing.T) {
+	path := writeYAML(t, `
+investment_tax_category: "   "
+`)
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+	})
+
+	_, err := Load(path, env)
+	if err == nil || !strings.Contains(err.Error(), "investment_tax_category") {
+		t.Fatalf("expected investment_tax_category error, got %v", err)
+	}
+}
+
+func TestWealthfolioTransferMapEmptyRejected(t *testing.T) {
+	cases := map[string]string{
+		"empty value": `
+wealthfolio_transfer_map:
+  wf-account-1: ""
+`,
+		"empty key": `
+wealthfolio_transfer_map:
+  "": actual-bank-account-1
+`,
+	}
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+	})
+
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeYAML(t, body), env)
+			if err == nil || !strings.Contains(err.Error(), "wealthfolio_transfer_map") {
+				t.Fatalf("expected wealthfolio_transfer_map error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestWealthfolioTokenNotEchoed(t *testing.T) {
+	const token = "fake-token-echo-check"
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    fakeStartDate,
+		"WF_MCP_TOKEN":  token,
+	})
+	path := writeYAML(t, `
+wealthfolio_account_map:
+  wf-account-1: `+fakeUUID+`
+`)
+
+	_, err := Load(path, env)
+	if err == nil {
+		t.Fatal("expected error for missing WF_MCP_URL, got nil")
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Errorf("error %q echoes the WF_MCP_TOKEN value", err.Error())
+	}
+}
