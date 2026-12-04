@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "status": "ok",
+  "exportedAt": "2026-12-04T00:00:00.000Z",
+  "accounts": [
+    {"id": "acc-1", "name": "Test Checking", "offbudget": false, "closed": false, "balance_current": 0, "account_group_id": null},
+    {"id": "acc-2", "name": "Test Savings", "offbudget": false, "closed": false, "balance_current": 0, "account_group_id": null}
+  ],
+  "categoryGroups": [
+    {"id": "grp-1", "name": "Test Group", "is_income": false, "hidden": false}
+  ],
+  "categories": [
+    {"id": "cat-1", "name": "Test Category", "group_id": "grp-1", "is_income": false, "hidden": false}
+  ],
+  "payees": [
+    {"id": "payee-1", "name": "Test Shop", "transfer_acct": null},
+    {"id": "payee-2", "name": "Test Employer", "transfer_acct": null}
+  ],
+  "transactions": [
+    {
+      "id": "txn-expense-1",
+      "accountId": "acc-1",
+      "account": "Test Checking",
+      "amount": -4250,
+      "category": "cat-1",
+      "date": "2026-02-10",
+      "payee": "payee-1",
+      "notes": "Synthetic expense",
+      "is_parent": false,
+      "is_child": false,
+      "parent_id": null,
+      "subtransactions": [],
+      "transfer_id": null,
+      "tombstone": false
+    },
+    {
+      "id": "txn-income-1",
+      "accountId": "acc-1",
+      "account": "Test Checking",
+      "amount": 250000,
+      "category": null,
+      "date": "2026-02-15",
+      "payee": "payee-2",
+      "notes": "Synthetic income",
+      "is_parent": false,
+      "is_child": false,
+      "parent_id": null,
+      "subtransactions": [],
+      "transfer_id": null,
+      "tombstone": false
+    },
+    {
+      "id": "txn-split-parent",
+      "accountId": "acc-1",
+      "account": "Test Checking",
+      "amount": -10000,
+      "category": null,
+      "date": "2026-02-20",
+      "payee": "payee-1",
+      "notes": "Synthetic split",
+      "is_parent": true,
+      "is_child": false,
+      "parent_id": null,
+      "subtransactions": [
+        {
+          "id": "txn-split-child-1",
+          "accountId": "acc-1",
+          "account": "Test Checking",
+          "amount": -6000,
+          "category": "cat-1",
+          "date": "2026-02-20",
+          "payee": "payee-1",
+          "notes": null,
+          "is_parent": false,
+          "is_child": true,
+          "parent_id": "txn-split-parent",
+          "subtransactions": [],
+          "transfer_id": null,
+          "tombstone": false
+        },
+        {
+          "id": "txn-split-child-2",
+          "accountId": "acc-1",
+          "account": "Test Checking",
+          "amount": -4000,
+          "category": null,
+          "date": "2026-02-20",
+          "payee": "payee-1",
+          "notes": null,
+          "is_parent": false,
+          "is_child": true,
+          "parent_id": "txn-split-parent",
+          "subtransactions": [],
+          "transfer_id": null,
+          "tombstone": false
+        }
+      ],
+      "transfer_id": null,
+      "tombstone": false
+    },
+    {
+      "id": "txn-transfer-a",
+      "accountId": "acc-1",
+      "account": "Test Checking",
+      "amount": -5000,
+      "category": null,
+      "date": "2026-02-25",
+      "payee": null,
+      "notes": "Synthetic transfer out",
+      "is_parent": false,
+      "is_child": false,
+      "parent_id": null,
+      "subtransactions": [],
+      "transfer_id": "txn-transfer-b",
+      "tombstone": false
+    },
+    {
+      "id": "txn-transfer-b",
+      "accountId": "acc-2",
+      "account": "Test Savings",
+      "amount": 5000,
+      "category": null,
+      "date": "2026-02-25",
+      "payee": null,
+      "notes": "Synthetic transfer in",
+      "is_parent": false,
+      "is_child": false,
+      "parent_id": null,
+      "subtransactions": [],
+      "transfer_id": "txn-transfer-a",
+      "tombstone": false
+    }
+  ],
+  "preferences": {
+    "defaultCurrencyCode": "EUR"
+  }
+}
