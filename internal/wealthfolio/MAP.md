@@ -25,6 +25,8 @@ Read-only reader for Wealthfolio. It fetches activities over the MCP server at `
 
 ## Not built yet
 
-- Engine stage for Wealthfolio in `internal/syncer/engine.go`.
 - Integration test (in-memory SQLite plus `httptest` Sure mock, two runs).
-- Wiring in `cmd/sure-sync`.
+
+## Built
+
+- Engine stage for Wealthfolio in `internal/syncer/engine.go`, and binary wiring in `cmd/sure-sync` (the reader is built only when `wealthfolio_account_map` is set).
