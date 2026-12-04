@@ -1,7 +1,8 @@
 // Command sure-sync copies budget data from Actual Budget into Sure.
 //
-// This first version supports --config, --once, and --dry-run. Daemon mode,
-// --full-resync, Docker, and signal handling beyond SIGINT are not implemented.
+// Supported flags are --config, --once, and --dry-run. Without --once the
+// command runs as a daemon at SYNC_INTERVAL and stops on SIGINT or SIGTERM.
+// Cron schedules, --full-resync, and Docker are not implemented.
 //
 // Errors print the failing stage only. Config values, ids, names, and URLs
 // never reach stdout or stderr.
@@ -15,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"syscall"
 )
 
 const defaultConfigPath = "config.yaml"
@@ -53,7 +55,7 @@ func (e *stageError) Error() string { return e.stage + ": " + e.err.Error() }
 func (e *stageError) Unwrap() error { return e.err }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:])
 	stop()
 	if err != nil {
@@ -88,9 +90,6 @@ func parseArgs(args []string, usage io.Writer) (options, error) {
 	}
 	if o.fullResync {
 		return o, &usageError{msg: "--full-resync is not yet implemented"}
-	}
-	if !o.once {
-		return o, &usageError{msg: "daemon mode is not implemented yet; pass --once"}
 	}
 	return o, nil
 }

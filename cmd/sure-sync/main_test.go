@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"sure-sync/internal/actual"
 	"sure-sync/internal/config"
@@ -48,16 +49,243 @@ func TestFullResyncRejected(t *testing.T) {
 	}
 }
 
-func TestNoOnceRejected(t *testing.T) {
-	_, err := parseArgs([]string{"--config", "x.yaml"}, io.Discard)
-	if err == nil {
-		t.Fatal("expected daemon mode to be rejected without --once")
+func TestDaemonNeedsSyncInterval(t *testing.T) {
+	// Without --once, parseArgs accepts the flags; run needs SYNC_INTERVAL.
+	if _, err := parseArgs([]string{"--config", "x.yaml"}, io.Discard); err != nil {
+		t.Fatalf("parseArgs without --once: %v", err)
 	}
-	if !strings.Contains(err.Error(), "daemon mode is not implemented yet") {
+	_, err := daemonInterval("")
+	if err == nil {
+		t.Fatal("expected daemon mode to be rejected without SYNC_INTERVAL")
+	}
+	if err.Error() != "daemon mode needs SYNC_INTERVAL or --once" {
 		t.Fatalf("error = %q, want the daemon-mode message", err)
 	}
 	if got := exitCode(err); got != exitUsage {
 		t.Fatalf("exit code = %d, want %d", got, exitUsage)
+	}
+}
+
+func TestParseSyncIntervalAccepts1m(t *testing.T) {
+	d, err := parseSyncInterval("1m")
+	if err != nil {
+		t.Fatalf("parseSyncInterval(1m): %v", err)
+	}
+	if d != time.Minute {
+		t.Fatalf("got %v, want 1m", d)
+	}
+}
+
+func TestParseSyncIntervalAccepts2h(t *testing.T) {
+	d, err := parseSyncInterval("2h")
+	if err != nil {
+		t.Fatalf("parseSyncInterval(2h): %v", err)
+	}
+	if d != 2*time.Hour {
+		t.Fatalf("got %v, want 2h", d)
+	}
+}
+
+func TestParseSyncIntervalRejectsUnder1m(t *testing.T) {
+	for _, raw := range []string{"30s", "59s", "0"} {
+		_, err := parseSyncInterval(raw)
+		if err == nil {
+			t.Fatalf("parseSyncInterval(%q) accepted a value under 1m", raw)
+		}
+		if !strings.Contains(err.Error(), "SYNC_INTERVAL") {
+			t.Fatalf("error %q does not name SYNC_INTERVAL", err)
+		}
+	}
+}
+
+func TestParseSyncIntervalRejectsCron(t *testing.T) {
+	for _, raw := range []string{"*/5 * * * *", "0 */2 * * * *", "@hourly"} {
+		_, err := parseSyncInterval(raw)
+		if err == nil {
+			t.Fatalf("parseSyncInterval(%q) accepted a cron expression", raw)
+		}
+		if !strings.Contains(err.Error(), "cron schedules are not implemented yet") {
+			t.Fatalf("error = %q, want the cron message", err)
+		}
+	}
+}
+
+func TestParseSyncIntervalRejectsGarbage(t *testing.T) {
+	const garbage = "every-tuesday-xyz"
+	_, err := parseSyncInterval(garbage)
+	if err == nil {
+		t.Fatal("expected garbage SYNC_INTERVAL to be rejected")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "SYNC_INTERVAL") {
+		t.Fatalf("error %q does not name SYNC_INTERVAL", msg)
+	}
+	if strings.Contains(msg, garbage) {
+		t.Fatalf("error %q echoes the value", msg)
+	}
+}
+
+// loopEvents records the order of iterations and sleeps.
+type loopEvents struct {
+	events []string
+}
+
+// fakeSleep records each sleep and cancels the context after cancelAfter
+// sleeps. It never waits in real time.
+type fakeSleep struct {
+	ev          *loopEvents
+	cancel      context.CancelFunc
+	cancelAfter int
+	count       int
+}
+
+func (f *fakeSleep) sleep(ctx context.Context, d time.Duration) error {
+	f.count++
+	f.ev.events = append(f.ev.events, "sleep "+d.String())
+	if f.count >= f.cancelAfter {
+		f.cancel()
+	}
+	return ctx.Err()
+}
+
+func TestDaemonRunsImmediatelyThenEachInterval(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ev := &loopEvents{}
+	fs := &fakeSleep{ev: ev, cancel: cancel, cancelAfter: 3}
+	iterate := func(context.Context) error {
+		ev.events = append(ev.events, "iter")
+		return nil
+	}
+
+	err := runDaemon(ctx, 5*time.Minute, iterate, fs.sleep, io.Discard)
+	if err != nil {
+		t.Fatalf("runDaemon: %v", err)
+	}
+	want := []string{
+		"iter", "sleep 5m0s",
+		"iter", "sleep 5m0s",
+		"iter", "sleep 5m0s",
+	}
+	if strings.Join(ev.events, "|") != strings.Join(want, "|") {
+		t.Fatalf("events = %v, want %v", ev.events, want)
+	}
+}
+
+func TestDaemonSurvivesIterationError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ev := &loopEvents{}
+	fs := &fakeSleep{ev: ev, cancel: cancel, cancelAfter: 2}
+	var logs strings.Builder
+	calls := 0
+	iterate := func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return &stageError{stage: "read budget", err: errors.New("read budget: boom")}
+		}
+		return nil
+	}
+
+	if err := runDaemon(ctx, time.Minute, iterate, fs.sleep, &logs); err != nil {
+		t.Fatalf("runDaemon: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("iterations = %d, want 2 (the loop must continue after an error)", calls)
+	}
+	if !strings.Contains(logs.String(), "read budget") {
+		t.Fatalf("log %q does not name the stage", logs.String())
+	}
+	if strings.Contains(logs.String(), "boom") {
+		t.Fatalf("log %q echoes the error detail", logs.String())
+	}
+}
+
+func TestDaemonStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ev := &loopEvents{}
+	// Cancel on the first sleep: the loop must not iterate again.
+	fs := &fakeSleep{ev: ev, cancel: cancel, cancelAfter: 1}
+	calls := 0
+	iterate := func(context.Context) error {
+		calls++
+		return nil
+	}
+
+	if err := runDaemon(ctx, time.Minute, iterate, fs.sleep, io.Discard); err != nil {
+		t.Fatalf("runDaemon returned %v, want nil on cancel", err)
+	}
+	if calls != 1 {
+		t.Fatalf("iterations = %d, want 1 after cancel during the first sleep", calls)
+	}
+}
+
+func TestDaemonDoesNotOverlap(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ev := &loopEvents{}
+	fs := &fakeSleep{ev: ev, cancel: cancel, cancelAfter: 4}
+	active, maxActive := 0, 0
+	iterate := func(context.Context) error {
+		active++
+		if active > maxActive {
+			maxActive = active
+		}
+		active--
+		return nil
+	}
+
+	if err := runDaemon(ctx, time.Minute, iterate, fs.sleep, io.Discard); err != nil {
+		t.Fatalf("runDaemon: %v", err)
+	}
+	if maxActive != 1 {
+		t.Fatalf("max concurrent iterations = %d, want 1", maxActive)
+	}
+}
+
+func TestDryRunDaemonWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "data", "sync_state.db")
+	cfg := config.Config{StateDBPath: statePath}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Each daemon iteration wires its deps with dryRun=true. The real store
+	// builder must take the read-only path and create nothing on disk.
+	var storeDryRun []bool
+	stb := func(path string, dryRun bool) (storeHandle, error) {
+		storeDryRun = append(storeDryRun, dryRun)
+		return stateStoreBuilder(path, dryRun)
+	}
+	rb := func(string, config.Config) (syncer.Reader, error) { return fakeReader{}, nil }
+	sb := func(config.Config, bool) (syncer.Sure, error) { return fakeSure{}, nil }
+	iterate := func(context.Context) error {
+		_, closeStore, err := buildDeps(cfg, dir, true, rb, sb, stb)
+		if err != nil {
+			return err
+		}
+		return closeStore()
+	}
+	ev := &loopEvents{}
+	fs := &fakeSleep{ev: ev, cancel: cancel, cancelAfter: 2}
+
+	if err := runDaemon(ctx, time.Minute, iterate, fs.sleep, io.Discard); err != nil {
+		t.Fatalf("runDaemon: %v", err)
+	}
+	if len(storeDryRun) != 2 {
+		t.Fatalf("store builder calls = %d, want 2", len(storeDryRun))
+	}
+	for i, dr := range storeDryRun {
+		if !dr {
+			t.Fatalf("iteration %d opened the store without dry-run", i)
+		}
+	}
+	if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state file exists after dry-run daemon (stat err = %v)", err)
+	}
+	if _, err := os.Stat(filepath.Dir(statePath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state directory exists after dry-run daemon (stat err = %v)", err)
 	}
 }
 
