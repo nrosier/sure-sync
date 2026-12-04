@@ -63,6 +63,13 @@ func syncOneValuation(ctx context.Context, rs *runState, actualAccountID string)
 		return nil
 	}
 
+	// oldAmount is the amount Sure holds now, for the change log. Empty means
+	// it could not be read.
+	oldAmount := ""
+	if found {
+		oldAmount = currentValuationAmount(ctx, rs, req.AccountID, stored.SureID)
+	}
+
 	// Adopt a valuation an earlier run created but did not record. The lookup
 	// is a read, so it also runs in dry-run to keep the counts exact.
 	if !found {
@@ -73,6 +80,7 @@ func syncOneValuation(ctx context.Context, rs *runState, actualAccountID string)
 		if adopted != nil {
 			found = true
 			stored = state.Entity{SureID: adopted.ID}
+			oldAmount = adopted.Amount.String()
 			if adopted.Amount.Equal(req.Amount) {
 				// Sure already holds this exact valuation: record it, so the
 				// next run is case B.
@@ -83,6 +91,10 @@ func syncOneValuation(ctx context.Context, rs *runState, actualAccountID string)
 				return upsertValuationState(rs, actualAccountID, adopted.ID, hash)
 			}
 		}
+	}
+
+	if found {
+		logValuationChange(actualAccountID, oldAmount, req.Amount, rs.dryRun)
 	}
 
 	if !rs.writeOK() {
@@ -98,7 +110,6 @@ func syncOneValuation(ctx context.Context, rs *runState, actualAccountID string)
 	if found {
 		// The stored row keeps no date, so an earlier start date cannot be
 		// compared here. Every change is logged before the PATCH.
-		slog.Warn("starting valuation changed: updating in place", "entity", entityValuation)
 		if _, err := rs.deps.Sure.UpdateValuation(ctx, stored.SureID, req); err != nil {
 			return err
 		}
@@ -116,6 +127,49 @@ func syncOneValuation(ctx context.Context, rs *runState, actualAccountID string)
 		rs.sum.Created++
 	}
 	return upsertValuationState(rs, actualAccountID, sureID, hash)
+}
+
+// logValuationChange logs a starting-valuation PATCH (case C) at info level
+// with the first 8 characters of the Actual account id and both amounts. An
+// unchanged valuation is never logged, because it is never PATCHed.
+func logValuationChange(actualAccountID, oldAmount string, newAmount decimal.Decimal, dryRun bool) {
+	if oldAmount == "" {
+		oldAmount = "unknown"
+	}
+	slog.Info("starting valuation changed: updating in place",
+		"entity", entityValuation,
+		"account", shortID(actualAccountID),
+		"old_amount", oldAmount,
+		"new_amount", newAmount.String(),
+		"dry_run", dryRun)
+}
+
+// shortID returns the first 8 characters of an id.
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// currentValuationAmount reads the amount of the stored valuation from Sure,
+// for the change log only. It is a read, so it runs in dry-run too. Any
+// failure, or a collaborator that cannot list valuations, yields "".
+func currentValuationAmount(ctx context.Context, rs *runState, sureAccountID, sureID string) string {
+	lister, ok := rs.deps.Sure.(ValuationLister)
+	if !ok || sureID == "" {
+		return ""
+	}
+	list, err := lister.ListValuations(ctx, sureAccountID)
+	if err != nil {
+		return ""
+	}
+	for _, v := range list {
+		if v.ID == sureID {
+			return v.Amount.String()
+		}
+	}
+	return ""
 }
 
 // ValuationLister lists the valuations Sure holds on one account. *sure.Client

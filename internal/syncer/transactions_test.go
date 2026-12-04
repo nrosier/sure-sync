@@ -473,3 +473,29 @@ func TestReappearedRowIsCreated(t *testing.T) {
 		t.Errorf("upserts = %+v, want one upsert with the new Sure id", st.upserts)
 	}
 }
+
+func TestInSyncWindow(t *testing.T) {
+	cases := []struct {
+		history, date string
+		want          bool
+	}{
+		// Unset or equal history: strictly after start_date (unchanged rule).
+		{"", "2026-01-01", false},
+		{"", "2026-01-02", true},
+		{"", "2025-06-01", false},
+		{"2026-01-01", "2026-01-01", false},
+		{"2026-01-01", "2026-01-02", true},
+		// Earlier history: every row on or after it syncs as history.
+		{"2025-01-01", "2024-12-31", false},
+		{"2025-01-01", "2025-01-01", true},
+		{"2025-01-01", "2025-06-01", true},
+		{"2025-01-01", "2026-01-01", true},
+		{"2025-01-01", "2026-01-02", true},
+	}
+	for _, c := range cases {
+		rs := &runState{deps: Deps{StartDate: "2026-01-01", HistoryStartDate: c.history}}
+		if got := rs.inSyncWindow(c.date); got != c.want {
+			t.Errorf("history %q date %s: inSyncWindow = %v, want %v", c.history, c.date, got, c.want)
+		}
+	}
+}
