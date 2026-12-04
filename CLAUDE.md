@@ -62,6 +62,7 @@ Planned commands (planned; verify once go.mod exists and update this section):
 - Accounts are never created by sure-sync; they must be mapped in account_map to an existing Sure account (SPEC §4.1, B2).
 - `actual_currency` is an override over the budget default currency (`getPreferences`); a missing value with no default is an error (SPEC §3.1).
 - start_date is required; starting balances come from the export, not the API (SPEC §5, E2, E3).
+- Wealthfolio symbols go to Sure as ticker (not manual_ticker); transfers sync only as matched two-leg pairs (SPEC §3.2, W2, W3).
 
 ## OPEN ITEMS
 
@@ -71,7 +72,7 @@ Pending transfer: not seen to become confirmed within 37 seconds (SPEC §4.3).
 
 Sure's reports: how USD balances convert to the family currency; not tested (SPEC §4.5).
 
-USD account for Wealthfolio's 42 USD activities: not chosen (SPEC §4.5, B3).
+Wealthfolio accounts: create one Sure investment account per Wealthfolio account in the UI and map each in account_map (W1).
 
 ## TESTING
 
