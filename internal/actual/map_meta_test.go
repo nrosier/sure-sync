@@ -208,3 +208,61 @@ func TestMapCategoriesExcludedByNameRemoved(t *testing.T) {
 		t.Fatalf("want group plus one category, got %+v", got)
 	}
 }
+
+func clashExport() Export {
+	return Export{
+		CategoryGroups: []CategoryGroup{
+			{ID: "g-spend", Name: strp("Spending")},
+			{ID: "g-income", Name: strp("Income")},
+		},
+		Categories: []Category{
+			// Listed first on purpose: the lowest source id, not export order, keeps the plain name.
+			{ID: "c-9", Name: strp("Taxes"), GroupID: strp("g-income")},
+			{ID: "c-1", Name: strp("taxes"), GroupID: strp("g-spend")},
+			{ID: "c-2", Name: strp("Rent"), GroupID: strp("g-spend")},
+		},
+	}
+}
+
+func categoryNames(t *testing.T, e Export, f Filters) map[string]string {
+	t.Helper()
+	got, err := MapCategories(e, f)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out := map[string]string{}
+	for _, c := range got {
+		out[c.SourceID] = c.Name
+	}
+	return out
+}
+
+func TestMapCategoriesClashPrefixesOneAndIsStable(t *testing.T) {
+	first := categoryNames(t, clashExport(), Filters{})
+	if first["c-1"] != "taxes" {
+		t.Fatalf("keeper must keep its plain name, got %q", first["c-1"])
+	}
+	if first["c-9"] != "Income Taxes" {
+		t.Fatalf("clashing category name = %q, want %q", first["c-9"], "Income Taxes")
+	}
+	second := categoryNames(t, clashExport(), Filters{})
+	for id, n := range first {
+		if second[id] != n {
+			t.Fatalf("mapping changed between calls for %s: %q vs %q", id, n, second[id])
+		}
+	}
+}
+
+func TestMapCategoriesUniqueNameNeverPrefixed(t *testing.T) {
+	got := categoryNames(t, clashExport(), Filters{})
+	if got["c-2"] != "Rent" || got["g-spend"] != "Spending" || got["g-income"] != "Income" {
+		t.Fatalf("unique names must stay plain: %+v", got)
+	}
+}
+
+func TestMapCategoriesExcludedClashPartnerLeavesPlainName(t *testing.T) {
+	got := categoryNames(t, clashExport(), Filters{ExcludeCategories: []string{"c-1"}})
+	if got["c-9"] != "Taxes" {
+		t.Fatalf("no clash remains, name = %q, want plain", got["c-9"])
+	}
+}

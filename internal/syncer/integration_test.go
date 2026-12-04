@@ -256,6 +256,14 @@ func (m *integSureMock) createCategory(w http.ResponseWriter, body []byte) {
 		integWriteError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	// Sure rejects a second category whose name matches an existing one
+	// (case-insensitive) within the family.
+	for _, existing := range m.categories {
+		if strings.EqualFold(existing.name, env.Category.Name) {
+			integWriteError(w, http.StatusUnprocessableEntity, "name has already been taken")
+			return
+		}
+	}
 	c := &integCategory{id: m.nextID(), name: env.Category.Name}
 	if pid := env.Category.ParentID; pid != nil {
 		if m.category(*pid) == nil {
