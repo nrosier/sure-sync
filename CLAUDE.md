@@ -4,16 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## STATUS
 
-Greenfield. No code exists yet. `SPEC.md` is the source of truth for design. The first build is Actual Budget only (B1): Milestones 1, 2, and 4, plus the CLI in 5. Wealthfolio (Milestone 3) comes later. Accounts are mapped, never created (B2). Implement in the order given in SPEC §8.
+Actual sync is built and merged. The Wealthfolio reader, mapping, matcher, and config are merged or in progress. The engine's Wealthfolio stage and the integration are not yet built. `SPEC.md` is the source of truth for design. Accounts are mapped, never created (B2). Implement in the order given in SPEC §8.
 
 ## COMMANDS
 
-No build, test, or lint commands exist yet because there is no `go.mod`. Do not assume any tooling is present.
-
-Planned commands (planned; verify once go.mod exists and update this section):
+go.mod exists. Commands:
 
 - Build the binary: `CGO_ENABLED=0 go build ./cmd/sure-sync` (the `modernc.org/sqlite` driver is pure Go and the binary must be static; no CGO, SPEC §2).
-- Run all tests: `go test ./...`
+- Run all tests: `go test ./... -race` (cgo on, as CI runs it).
+- Vet: `CGO_ENABLED=0 go vet ./...`
+- Format check: `gofmt -l .` must print nothing.
 - Run a single test: `go test -run '^TestName$' ./path/to/pkg`
 - CLI flags: `--once`, `--dry-run`, `--full-resync`, `--config`.
 - Subcommands: `sure-sync status`, `sure-sync accounts`.
@@ -73,7 +73,7 @@ Pending transfer: not seen to become confirmed within 37 seconds (SPEC §4.3).
 
 Sure's reports: how USD balances convert to the family currency; not tested (SPEC §4.5).
 
-Wealthfolio accounts: create one Sure investment account per Wealthfolio account in the UI and map each in account_map (W1).
+Wealthfolio accounts: create one Sure investment account per Wealthfolio account in the UI and map each in wealthfolio_account_map (W1).
 
 Wealthfolio USD account mapping is still to be chosen for the 42 USD activities (SPEC §4.5).
 
