@@ -26,13 +26,22 @@ func syncStandardTransactions(ctx context.Context, rs *runState) error {
 
 	// present holds every source id in the current export, including skipped and
 	// deferred rows. A stored row whose id is present is never deleted.
+	// A row matched to a Wealthfolio transfer is left out of present, so an
+	// earlier standalone copy of it is deleted: the matched pair now carries it.
 	present := make(map[string]bool, len(rs.transactions))
 	for _, t := range rs.transactions {
-		present[t.SourceID] = true
+		if !rs.wf.matchedActual[t.SourceID] {
+			present[t.SourceID] = true
+		}
 	}
 
 	for _, t := range rs.transactions {
 		if !isStandardTransaction(t) || !afterStartDate(t.Date, rs.deps.StartDate) {
+			continue
+		}
+		// The Wealthfolio stage syncs this row as one leg of a matched pair, so
+		// it is not synced here too (money is not counted twice).
+		if rs.wf.matchedActual[t.SourceID] {
 			continue
 		}
 		if rs.accountSkipped(t.AccountSourceID) {
@@ -92,17 +101,17 @@ func syncOneTransaction(ctx context.Context, rs *runState, t domain.Transaction,
 
 	switch {
 	case !found || stored.IsDeleted:
-		return createTransaction(ctx, rs, t.SourceID, req, hash)
+		return createTransaction(ctx, rs, sourceActual, t.SourceID, req, hash)
 	case stored.PayloadHash == hash:
 		return nil
 	default:
-		return updateTransaction(ctx, rs, t.SourceID, stored.SureID, req, hash)
+		return updateTransaction(ctx, rs, sourceActual, t.SourceID, stored.SureID, req, hash)
 	}
 }
 
 // createTransaction sends the create request and records the new Sure id. State
 // is written only after Sure accepts the request.
-func createTransaction(ctx context.Context, rs *runState, sourceID string, req sure.TransactionRequest, hash string) error {
+func createTransaction(ctx context.Context, rs *runState, source, sourceID string, req sure.TransactionRequest, hash string) error {
 	if !rs.writeOK() {
 		rs.sum.Created++
 		return nil
@@ -116,7 +125,7 @@ func createTransaction(ctx context.Context, rs *runState, sourceID string, req s
 	}
 	rs.sum.Created++
 	return rs.deps.Store.UpsertEntity(state.Entity{
-		Source:       sourceActual,
+		Source:       source,
 		EntityType:   entityTransaction,
 		SourceID:     sourceID,
 		SureID:       created.ID,
@@ -128,7 +137,7 @@ func createTransaction(ctx context.Context, rs *runState, sourceID string, req s
 // updateTransaction patches the stored Sure transaction. The patch body never
 // carries external_id: it is set only on create. State is written only after
 // Sure accepts the patch.
-func updateTransaction(ctx context.Context, rs *runState, sourceID, sureID string, req sure.TransactionRequest, hash string) error {
+func updateTransaction(ctx context.Context, rs *runState, source, sourceID, sureID string, req sure.TransactionRequest, hash string) error {
 	if !rs.writeOK() {
 		rs.sum.Updated++
 		return nil
@@ -140,7 +149,7 @@ func updateTransaction(ctx context.Context, rs *runState, sourceID, sureID strin
 	}
 	rs.sum.Updated++
 	return rs.deps.Store.UpsertEntity(state.Entity{
-		Source:       sourceActual,
+		Source:       source,
 		EntityType:   entityTransaction,
 		SourceID:     sourceID,
 		SureID:       sureID,
@@ -163,7 +172,7 @@ func syncDeletedTransactions(ctx context.Context, rs *runState, present map[stri
 		if present[e.SourceID] {
 			continue
 		}
-		if err := deleteTransaction(ctx, rs, e); err != nil {
+		if err := deleteTransaction(ctx, rs, sourceActual, e); err != nil {
 			logItemError(entityTransaction)
 			rs.itemError()
 		}
@@ -173,7 +182,7 @@ func syncDeletedTransactions(ctx context.Context, rs *runState, present map[stri
 // deleteTransaction deletes the stored Sure transaction and marks it deleted
 // locally. A 404 means Sure already has no such transaction, so it counts as
 // done. Any other failure writes no state.
-func deleteTransaction(ctx context.Context, rs *runState, e state.Entity) error {
+func deleteTransaction(ctx context.Context, rs *runState, source string, e state.Entity) error {
 	logRemoved(entityTransaction)
 	if !rs.writeOK() {
 		rs.sum.Deleted++
@@ -183,7 +192,7 @@ func deleteTransaction(ctx context.Context, rs *runState, e state.Entity) error 
 		return err
 	}
 	rs.sum.Deleted++
-	return rs.deps.Store.MarkDeleted(sourceActual, entityTransaction, e.SourceID, time.Now().UTC())
+	return rs.deps.Store.MarkDeleted(source, entityTransaction, e.SourceID, time.Now().UTC())
 }
 
 // isNotFound reports whether err is a Sure API 404.
