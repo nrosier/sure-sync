@@ -51,6 +51,13 @@ Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) 
 
 Each activity's `currency` field is authoritative for its amount (verified: 42 USD, 11 EUR, all matching their account).
 
+**Decisions (Wealthfolio, all user-approved):**
+- **W1 Accounts (user-approved):** each Wealthfolio account maps to its own new Sure investment account, created by the user in Sure's UI. sure-sync never creates accounts. There are three Wealthfolio accounts (two EUR, one USD). Mapping is by `account_map` in `config.yaml`, as for Actual.
+- **W2 Tickers (user-approved):** a Wealthfolio symbol (for example `TICK.A` or `TICK.D`) is sent to Sure as the trade's `ticker` field, so Sure resolves the security. `manual_ticker` is not used. Test trades on the playground created unnamed securities, so names may need filling in Sure afterwards.
+- **W3 Transfers (user-approved):** a `TRANSFER_IN` or `TRANSFER_OUT` is matched to its Actual bank side by the same amount (opposite sign), a date within 2 days, and the matching account pair. A matched pair syncs as one Sure transfer through the bank-to-bank rule in §4.3 (two linked legs). An unmatched Wealthfolio transfer is reported by count and not synced.
+- **W4 Withholding tax (user-approved):** the Wealthfolio `tax` field on `DIVIDEND` and `INTEREST` rows (verified). Dividend trades use the gross amount (`amount` + `tax`); the tax is a separate Investment Taxes expense (§4.4 item 2).
+- **W5 Currency (user-approved):** each Wealthfolio row keeps its own `currency` field. sure-sync sends it explicitly and never converts (verified: Sure stores USD as USD).
+
 ---
 
 ## 4. Target API: Sure REST API (`v1`) Mapping Rules
@@ -87,6 +94,8 @@ Authenticate all requests against `SURE_BASE_URL` with the `X-Api-Key: <SURE_API
   - If only one side is in a synced account (e.g., transfer to an external un-synced account), treat it as a standard `income` or `expense`.
 
 ### 4.4 Investments, Trades, Fees, Dividends & Taxes (Wealthfolio → Sure)
+Mapping rules for Wealthfolio are in the decisions W1 to W5 in §3.2; this section gives the per-activity Sure request shapes.
+
 Map Wealthfolio activities into Sure's polymorphic investment ledger:
 
 1. **`BUY` / `SELL` → `POST /api/v1/trades`:**
@@ -242,6 +251,7 @@ First build scope (B1): Actual Budget only (Milestones 1, 2, and 4, plus the CLI
 1. **Milestone 1 — Scaffolding & State Store:** Set up Go module, `config.go`, `domain/models.go`, and `state/store.go` (`sync_state.db` schema + SHA-256 hash helpers).
 2. **Milestone 2 — Sure API Client:** Implement `internal/sure/client.go` and `types.go` covering accounts, categories, tags, transactions, splits, and trades, with retry/backoff and `--dry-run` wrapper.
 3. **Milestone 3 — Wealthfolio Reader & Sync:** Implement the Wealthfolio MCP reader (`wealthfolio/mcp_reader.go`) and mapping for `BUY`, `SELL`, `DIVIDEND`, `INTEREST`, `TAX`, `FEE`, and `DEPOSIT`/`WITHDRAWAL`.
+   Milestone 3 is now approved to build after the Sure account decision (W1).
 4. **Milestone 4 — Actual Budget Reader & Sync:** Implement the Actual reader over the Node helper (`actual/cli_reader.go` or equivalent) (categories, tags, transactions, splits, transfers) and integrate into `syncer/engine.go`.
 5. **Milestone 5 — CLI, Scheduler, Docker & Tests:** Wire up `--once`, `--dry-run`, daemon loop, `status` and `accounts` subcommands (D5), `Dockerfile`, `config.example.yaml`, and end-to-end idempotency tests.
 
