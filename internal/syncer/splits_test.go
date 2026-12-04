@@ -299,7 +299,9 @@ func TestSplitDeleteOrder(t *testing.T) {
 	})
 }
 
-func TestSplitCreateFailureWritesNoState(t *testing.T) {
+// TestSplitCreateFailureCompensates replaces TestSplitCreateFailureWritesNoState:
+// the parent created before the failed CreateSplit is now deleted again.
+func TestSplitCreateFailureCompensates(t *testing.T) {
 	fs := newSplitSure()
 	fs.splitCreateErr = errors.New("split rejected")
 	st := &txStore{}
@@ -308,21 +310,119 @@ func TestSplitCreateFailureWritesNoState(t *testing.T) {
 
 	sum := runSplit(t, fs, st, export, false)
 
-	// Known gap: the parent was created in Sure before CreateSplit failed, so an
-	// orphan parent with no children may exist in Sure. No state is written, so
-	// the next run's case A repeats the create for this parent. A follow-up
-	// should look up the orphan by external_id before creating, rather than
-	// create a second parent each time.
-	if got, want := fs.calls(), []string{"CreateTransaction", "CreateSplit"}; !equalCalls(got, want) {
+	if got, want := fs.calls(), []string{"CreateTransaction", "CreateSplit", "DeleteTransaction"}; !equalCalls(got, want) {
 		t.Fatalf("calls = %v, want %v", got, want)
 	}
-	// Run bookkeeping (StartRun, FinishRun) is not state for this parent, so only
-	// upserts and marks are checked.
+	if len(fs.deletes) != 1 || fs.deletes[0] != "sure-p1" {
+		t.Fatalf("deletes = %v, want the new parent once", fs.deletes)
+	}
 	if len(st.upserts) != 0 || len(st.marked) != 0 {
-		t.Fatalf("state writes upserts=%d marked=%d, want 0 for a failed split", len(st.upserts), len(st.marked))
+		t.Fatalf("state writes upserts=%d marked=%d, want 0", len(st.upserts), len(st.marked))
 	}
 	if sum.Errors != 1 || sum.Created != 0 {
 		t.Fatalf("summary = %+v, want one error and created 0", sum)
+	}
+}
+
+func TestSplitOrphanRecordedWhenCompensateFails(t *testing.T) {
+	fs := newSplitSure()
+	fs.splitCreateErr = errors.New("split rejected")
+	fs.deleteErr = errors.New("delete failed")
+	st := &txStore{}
+	export := txExport(splitRow("p1", "acc-mapped", "2026-12-05", -10000,
+		splitKid{"k1", -6000}, splitKid{"k2", -4000}))
+
+	sum := runSplit(t, fs, st, export, false)
+
+	if len(st.upserts) != 1 {
+		t.Fatalf("upserts = %d, want 1 orphan row", len(st.upserts))
+	}
+	o := st.upserts[0]
+	if o.Source != sourceActual || o.EntityType != entityOrphanSplit || o.SourceID != "p1" ||
+		o.SureID != "sure-p1" || o.PayloadHash != "" || o.IsDeleted || o.LastSyncedAt.IsZero() {
+		t.Fatalf("orphan row = %+v", o)
+	}
+	if sum.Errors != 1 || sum.Created != 0 {
+		t.Fatalf("summary = %+v, want one error", sum)
+	}
+}
+
+func TestSplitCompensateNotFoundIsDone(t *testing.T) {
+	fs := newSplitSure()
+	fs.splitCreateErr = errors.New("split rejected")
+	fs.deleteErr = &sure.APIError{Status: 404}
+	st := &txStore{}
+	export := txExport(splitRow("p1", "acc-mapped", "2026-12-05", -10000,
+		splitKid{"k1", -6000}, splitKid{"k2", -4000}))
+
+	sum := runSplit(t, fs, st, export, false)
+
+	if len(st.upserts) != 0 {
+		t.Fatalf("upserts = %d, want no orphan on 404", len(st.upserts))
+	}
+	if sum.Errors != 1 {
+		t.Fatalf("summary = %+v, want one error", sum)
+	}
+}
+
+func orphanRow(id, sureID string) state.Entity {
+	return state.Entity{Source: sourceActual, EntityType: entityOrphanSplit, SourceID: id, SureID: sureID}
+}
+
+func TestSplitOrphanCleanedOnNextRun(t *testing.T) {
+	fs := newSplitSure()
+	st := &txStore{entries: []state.Entity{orphanRow("p1", "sure-orphan")}}
+	export := txExport(splitRow("p2", "acc-mapped", "2026-12-05", -10000,
+		splitKid{"k1", -6000}, splitKid{"k2", -4000}))
+
+	sum := runSplit(t, fs, st, export, false)
+
+	want := []string{"DeleteTransaction", "CreateTransaction", "CreateSplit"}
+	if got := fs.calls(); !equalCalls(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+	if fs.deletes[0] != "sure-orphan" {
+		t.Fatalf("deleted %v, want the orphan sure id", fs.deletes)
+	}
+	if len(st.marked) != 1 || st.marked[0] != "p1" {
+		t.Fatalf("marked = %v, want the orphan row", st.marked)
+	}
+	if sum.Errors != 0 || sum.Created != 1 {
+		t.Fatalf("summary = %+v, want created 1 and no errors", sum)
+	}
+}
+
+func TestSplitOrphanDeleteFailureKeepsOrphan(t *testing.T) {
+	fs := newSplitSure()
+	fs.deleteErr = errors.New("delete failed")
+	st := &txStore{entries: []state.Entity{orphanRow("p1", "sure-orphan")}}
+
+	sum := runSplit(t, fs, st, txExport(), false)
+
+	if len(st.marked) != 0 || st.entries[0].IsDeleted {
+		t.Fatalf("orphan was marked deleted after a failed delete")
+	}
+	if sum.Errors != 1 {
+		t.Fatalf("summary = %+v, want one error", sum)
+	}
+}
+
+func TestSplitDryRunLeavesOrphans(t *testing.T) {
+	fs := newSplitSure()
+	st := &txStore{entries: []state.Entity{orphanRow("p1", "sure-orphan")}}
+	export := txExport(splitRow("p2", "acc-mapped", "2026-12-05", -10000,
+		splitKid{"k1", -6000}, splitKid{"k2", -4000}))
+
+	sum := runSplit(t, fs, st, export, true)
+
+	if got := fs.calls(); len(got) != 0 {
+		t.Fatalf("calls = %v, want none in dry-run", got)
+	}
+	if len(st.upserts) != 0 || len(st.marked) != 0 || st.entries[0].IsDeleted {
+		t.Fatalf("dry-run wrote state")
+	}
+	if sum.Deleted != 1 || sum.Errors != 0 {
+		t.Fatalf("summary = %+v, want one would-delete", sum)
 	}
 }
 
