@@ -375,7 +375,7 @@ func TestStageOrder(t *testing.T) {
 		Store:      st,
 		AccountMap: map[string]string{"acc-mapped": "sure-acc"},
 	})
-	want := []string{"categories", "tags", "valuations", "transactions", "split_parents", "transfer_pairs", "deletions"}
+	want := []string{"categories", "tags", "valuations", "transactions", "split_parents", "transfer_pairs", "wealthfolio", "deletions"}
 
 	// The default registration must list the documented order.
 	got := make([]string, 0, len(e.stages))
