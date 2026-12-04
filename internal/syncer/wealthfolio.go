@@ -155,7 +155,7 @@ func resolveWFAccounts(rs *runState) error {
 // matchWFTransfers pairs each Wealthfolio transfer with its Actual bank side.
 // Only standard Actual rows are candidates. An unmatched transfer is counted as
 // skipped and never synced. A matched pair is synced only when both legs are
-// dated after StartDate and both accounts are mapped; otherwise it is counted
+// inside the sync window and both accounts are mapped; otherwise it is counted
 // as skipped and its Actual row stays with the standard stage.
 func matchWFTransfers(rs *runState) error {
 	rs.wf.matchedIDs = map[string]bool{}
@@ -178,10 +178,9 @@ func matchWFTransfers(rs *runState) error {
 		slog.Info("wealthfolio transfers skipped: no matching bank side", "count", unmatched)
 	}
 
-	start := rs.deps.StartDate
 	for _, m := range matches {
 		rs.wf.matchedIDs[m.WF.SourceID] = true
-		eligible := afterStartDate(m.WF.Date, start) && afterStartDate(m.Actual.Date, start) &&
+		eligible := rs.inSyncWindow(m.WF.Date) && rs.inSyncWindow(m.Actual.Date) &&
 			!rs.wf.unmapped[m.WF.AccountSourceID] && !rs.accountSkipped(m.Actual.AccountSourceID)
 		if _, ok := rs.resolver.Accounts[m.Actual.AccountSourceID]; !ok {
 			eligible = false
@@ -209,7 +208,7 @@ type wfItem struct {
 // syncWealthfolioActivities reconciles Wealthfolio trades, tax expenses, and
 // matched transfers against Sure (SPEC §4.4, §5). Trades and tax expenses run
 // in (date, SourceID) order with cases A to C, then a deletion pass (case D).
-// Rows dated on or before StartDate, and rows in unmapped accounts, are skipped
+// Rows outside the sync window (inSyncWindow), and rows in unmapped accounts, are skipped
 // and never deleted. Item errors are counted with itemError and never stop the
 // run.
 func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
@@ -253,7 +252,7 @@ func syncWealthfolioActivities(ctx context.Context, rs *runState) error {
 	rs.wf.guard = buildWFGuard(ctx, rs, items)
 
 	for _, it := range items {
-		if !afterStartDate(it.date, rs.deps.StartDate) {
+		if !rs.inSyncWindow(it.date) {
 			continue
 		}
 		if it.trade != nil {
