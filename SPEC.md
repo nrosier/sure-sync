@@ -49,7 +49,7 @@ Read through Wealthfolio's MCP server at `WF_MCP_URL` (Streamable HTTP, `/mcp`) 
   - `DEPOSIT` / `WITHDRAWAL` / `TRANSFER_IN` / `TRANSFER_OUT`: `id`, `account_id`, `activity_date`, `amount`, `currency`, `notes`.
   - DEPOSIT and WITHDRAWAL rows have no `symbol` (verified on all rows), so they map to cash flows, not to a security (F4).
 
-Each activity's `currency` field is authoritative for its amount (verified: 42 USD, 11 EUR, all matching their account).
+Each activity's `currency` field is authoritative for its amount (verified: 42 USD, 11 EUR, all matching their account). Only POSTED activities sync (WF-D5); the other statuses are counted as skipped.
 
 **Decisions (Wealthfolio, all user-approved):**
 - **W1 Accounts (user-approved):** each Wealthfolio account maps to its own new Sure investment account, created by the user in Sure's UI. sure-sync never creates accounts. There are three Wealthfolio accounts (two EUR, one USD). Mapping is by `account_map` in `config.yaml`, as for Actual.
@@ -57,6 +57,11 @@ Each activity's `currency` field is authoritative for its amount (verified: 42 U
 - **W3 Transfers (user-approved):** a `TRANSFER_IN` or `TRANSFER_OUT` is matched to its Actual bank side by the same amount (opposite sign), a date within 2 days, and the matching account pair. A matched pair syncs as one Sure transfer through the bank-to-bank rule in §4.3 (two linked legs). An unmatched Wealthfolio transfer is reported by count and not synced.
 - **W4 Withholding tax (user-approved):** the Wealthfolio `tax` field on `DIVIDEND` and `INTEREST` rows (verified). Dividend trades use the gross amount (`amount` + `tax`); the tax is a separate Investment Taxes expense (§4.4 item 2).
 - **W5 Currency (user-approved):** each Wealthfolio row keeps its own `currency` field. sure-sync sends it explicitly and never converts (verified: Sure stores USD as USD).
+- **WF-D1 Transfer map (user-approved):** a new config key `wealthfolio_transfer_map` maps each Wealthfolio account id to the Actual account id that is its bank side. A Wealthfolio transfer matches only its paired Actual account.
+- **WF-D2 Changed trades (user-approved):** Sure has no PATCH for trades in the client, so a changed Wealthfolio trade is deleted and recreated, counted as one update, and the stored id is replaced.
+- **WF-D3 Investment Taxes (user-approved):** the category is looked up by name in Sure and created if missing. The name is configurable as `investment_tax_category`, default "Investment Taxes".
+- **WF-D4 Interest (user-approved):** `INTEREST` rows get the same gross-plus-tax rule as dividends: a trade with amount = amount + tax, and tax as a separate Investment Taxes expense. Four verified `INTEREST` rows carry tax.
+- **WF-D5 Status (user-approved):** only `POSTED` activities sync. `PENDING`, `DRAFT`, and `VOID` are counted as skipped and never written to Sure.
 
 ---
 
@@ -98,14 +103,14 @@ Mapping rules for Wealthfolio are in the decisions W1 to W5 in §3.2; this secti
 
 Map Wealthfolio activities into Sure's polymorphic investment ledger:
 
-1. **`BUY` / `SELL` → `POST /api/v1/trades`:**
+1. **`BUY` / `SELL` → `POST /api/v1/trades`:** Trades that change are deleted and recreated, since Sure has no trade PATCH in the client (WF-D2).
    - Fields: `account_id`, `date`, `ticker` (or `manual_ticker` if asset is unlisted/custom), `qty` (positive `qty`; a sell is `type: "sell"`). Probed: a positive qty is accepted for sell and stored negative (R5). `price` (`unit_price`), `currency`, `fee` (execution commission), `notes`. Trade `notes` is accepted but returned null (R4); do not depend on it.
    - **Gotcha:** Do **not** send `category_id` on `POST /api/v1/trades` (Sure's trade endpoint rejects or errors on category IDs).
 2. **`DIVIDEND` / `INTEREST` → `POST /api/v1/trades`:**
-   - Use `type: "dividend"` or `type: "interest"` on `POST /api/v1/trades` instead of a categorized transaction (D3). Do not send `category_id`; trade POST does not accept it, so these are not mapped to a category.
+   - Use `type: "dividend"` or `type: "interest"` on `POST /api/v1/trades` instead of a categorized transaction (D3). INTEREST follows the same gross-plus-tax rule as DIVIDEND (WF-D4). Do not send `category_id`; trade POST does not accept it, so these are not mapped to a category.
    - Withholding tax (D1): record the tax as a categorized expense transaction in Investment Taxes on the same account. The dividend trade carries the gross amount, computed as Wealthfolio `amount` + `tax` (verified: net 46.36 + tax 8.18 = gross 54.54), so the gross trade and the tax expense reconcile to the net cash received.
    - Withholding tax on a dividend or interest row is read from `tax > 0`, not `fee > 0`. Verified on the playground: a positive `amount` on a `dividend` trade shows as a green inflow in the Sure UI, and the account balance rose by the same amount. The API read-back returned `amount` -0.20 for that trade, so the response sign must not be used to infer direction.
-3. **`TAX` (Withholding Tax / TOB) → `POST /api/v1/transactions`:**
+3. **`TAX` (Withholding Tax / TOB) → `POST /api/v1/transactions`:** The Investment Taxes category is created in Sure when missing (WF-D3).
    - Record as a cash outflow on the investment account: `nature: "expense"`, `amount: abs(tax_amount)`, `category_id` mapped to a configurable `"Investment Taxes"` category (D2), and descriptive `notes` (e.g., `"Withholding Tax - IBM"` or `"TOB - IWDA.AS"`).
    - Verified (R3): `POST /api/v1/transactions` accepts this on an investment account with no `category_id`.
 4. **`FEE` (Account / Custody Fee) → `POST /api/v1/transactions`:**
