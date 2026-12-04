@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -981,6 +983,134 @@ func TestNoValuationDelete(t *testing.T) {
 		if name := typ.Method(i).Name; strings.HasPrefix(name, "DeleteValuation") {
 			t.Errorf("Client has forbidden method %s (Sure has no valuation delete)", name)
 		}
+	}
+}
+
+// tradePageBody builds one GET /api/v1/trades page with fake IDs.
+func tradePageBody(totalPages int, rows string) string {
+	return `{"trades":[` + rows + `],"pagination":{"total_pages":` + strconv.Itoa(totalPages) + `}}`
+}
+
+func TestListTradesPaginates(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			okJSON(w, 200, tradePageBody(2, `{"id":"trade-1","account_id":"acc-1","date":"2026-01-02","type":"buy","security":{"ticker":"IBM"}},{"id":"trade-2","account_id":"acc-1","date":"2026-01-03","type":"sell","security":null}`))
+		case "2":
+			okJSON(w, 200, tradePageBody(2, `{"id":"trade-3","account_id":"acc-1","date":"2026-01-04","type":"dividend","security":{"ticker":"AAPL"}}`))
+		default:
+			okJSON(w, 200, tradePageBody(2, ``))
+		}
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	trades, err := c.ListTrades(context.Background(), "acc-1")
+	if err != nil {
+		t.Fatalf("ListTrades: %v", err)
+	}
+	if f.count() != 2 {
+		t.Errorf("requests = %d, want 2 pages", f.count())
+	}
+	ids := make([]string, 0, len(trades))
+	for _, tr := range trades {
+		ids = append(ids, tr.ID)
+	}
+	if want := []string{"trade-1", "trade-2", "trade-3"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("trade IDs = %v, want %v", ids, want)
+	}
+	if trades[0].Type != TradeBuy || trades[0].Date != "2026-01-02" || trades[0].AccountID != "acc-1" {
+		t.Errorf("first trade = %+v, want type buy, date 2026-01-02, account acc-1", trades[0])
+	}
+	if trades[0].Security == nil || trades[0].Security.Ticker != "IBM" {
+		t.Errorf("first trade security = %+v, want ticker IBM", trades[0].Security)
+	}
+	if trades[1].Security != nil {
+		t.Errorf("second trade security = %+v, want nil", trades[1].Security)
+	}
+}
+
+func TestListTradesGetOnly(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, tradePageBody(1, `{"id":"trade-1","account_id":"acc-1","date":"2026-01-02","type":"buy"}`))
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	if _, err := c.ListTrades(context.Background(), "acc-1"); err != nil {
+		t.Fatalf("ListTrades: %v", err)
+	}
+	if f.count() == 0 {
+		t.Fatal("server saw no requests")
+	}
+	for i, req := range f.requests {
+		if req.Method != http.MethodGet {
+			t.Errorf("request %d method = %s, want GET", i, req.Method)
+		}
+		if req.Path != "/api/v1/trades" {
+			t.Errorf("request %d path = %s, want /api/v1/trades", i, req.Path)
+		}
+	}
+}
+
+func TestListTradesSendsAccountFilter(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, tradePageBody(1, ``))
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	if _, err := c.ListTrades(context.Background(), "acc-1"); err != nil {
+		t.Fatalf("ListTrades: %v", err)
+	}
+	q, err := url.ParseQuery(f.last().Query)
+	if err != nil {
+		t.Fatalf("parse query: %v", err)
+	}
+	if got := q.Get("account_id"); got != "acc-1" {
+		t.Errorf("account_id = %q, want acc-1", got)
+	}
+	if got := q.Get("per_page"); got != "100" {
+		t.Errorf("per_page = %q, want 100", got)
+	}
+}
+
+func TestListTradesNon2xxIsError(t *testing.T) {
+	const marker = "body-marker-7f3a"
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(marker + " " + fakeKey))
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
+
+	_, err := c.ListTrades(context.Background(), "acc-1")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusInternalServerError {
+		t.Fatalf("err = %v, want APIError with Status 500", err)
+	}
+	if strings.Contains(err.Error(), fakeKey) {
+		t.Errorf("error text leaks the API key: %q", err.Error())
+	}
+	if strings.Contains(err.Error(), marker) {
+		t.Errorf("error text echoes the response body: %q", err.Error())
+	}
+}
+
+func TestListTradesDryRunStillReads(t *testing.T) {
+	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		okJSON(w, 200, tradePageBody(1, `{"id":"trade-1","account_id":"acc-1","date":"2026-01-02","type":"buy"}`))
+	})
+	c := newTestClient(t, f.srv.URL, &sleepRecorder{}, WithDryRun(true))
+
+	trades, err := c.ListTrades(context.Background(), "acc-1")
+	if err != nil {
+		t.Fatalf("ListTrades in dry-run: %v", err)
+	}
+	if len(trades) != 1 || trades[0].ID != "trade-1" {
+		t.Errorf("trades = %+v, want trade-1", trades)
+	}
+	if f.count() != 1 {
+		t.Errorf("server saw %d requests, want 1 (the GET)", f.count())
+	}
+	if ops := c.DryRunOperations(); len(ops) != 0 {
+		t.Errorf("recorded ops = %+v, want none for a read", ops)
 	}
 }
 
