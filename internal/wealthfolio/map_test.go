@@ -89,8 +89,8 @@ func TestBuySell(t *testing.T) {
 func TestDividendGross(t *testing.T) {
 	r := actRow("DIVIDEND")
 	r.Symbol = strp("AAPL")
-	r.Amount = decLit(t, "46.36")
-	r.Tax = decLit(t, "8.18")
+	r.Amount = decLit(t, "31.25")
+	r.Tax = decLit(t, "6.50")
 
 	m := mustMap(t, r)
 	if len(m.Trades) != 1 {
@@ -100,8 +100,8 @@ func TestDividendGross(t *testing.T) {
 	if d.Type != domain.TradeDividend {
 		t.Errorf("type = %s, want dividend", d.Type)
 	}
-	if !d.Amount.Equal(decimal.RequireFromString("54.54")) {
-		t.Errorf("gross amount = %s, want 54.54", d.Amount)
+	if !d.Amount.Equal(decimal.RequireFromString("37.75")) {
+		t.Errorf("gross amount = %s, want 37.75", d.Amount)
 	}
 	if d.Ticker != "AAPL" {
 		t.Errorf("ticker = %q, want AAPL", d.Ticker)
@@ -110,7 +110,7 @@ func TestDividendGross(t *testing.T) {
 		t.Fatalf("tax txs = %d, want 1", len(m.TaxTxs))
 	}
 	tax := m.TaxTxs[0]
-	if tax.SourceID != "act-1:tax" || !tax.Amount.Equal(decimal.RequireFromString("8.18")) {
+	if tax.SourceID != "act-1:tax" || !tax.Amount.Equal(decimal.RequireFromString("6.50")) {
 		t.Errorf("tax tx wrong: sourceID=%s amount=%s", tax.SourceID, tax.Amount)
 	}
 }

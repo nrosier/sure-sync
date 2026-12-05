@@ -279,7 +279,7 @@ func TestGuardAmbiguousRoundedMatchFailsClosed(t *testing.T) {
 		}
 		deps := wfDeps(gs.wfSure, st, wfExport(),
 			wfBuy("a-1", "wf-inv", "2026-12-03", "2.4413", "10"),
-			wfBuy("a-2", "wf-inv", "2026-12-03", "2.2049", "10"))
+			wfBuy("a-2", "wf-inv", "2026-12-03", "2.4049", "10"))
 		deps.Sure = gs
 		sum := runWF(t, deps, false)
 		if sum.Created != 0 || len(gs.trades) != 0 || sum.Errors != 1 || st.dataWrites() != 0 {
@@ -315,7 +315,7 @@ func TestGuardAmbiguousBlocksEarlierTrades(t *testing.T) {
 	deps := wfDeps(gs.wfSure, st, wfExport(),
 		wfBuy("a-0", "wf-inv", "2026-12-03", "5", "10"),
 		wfBuy("a-1", "wf-inv", "2026-12-05", "2.4413", "10"),
-		wfBuy("a-2", "wf-inv", "2026-12-05", "2.2049", "10"))
+		wfBuy("a-2", "wf-inv", "2026-12-05", "2.4049", "10"))
 	deps.Sure = gs
 	sum := runWF(t, deps, false)
 	if sum.Created != 0 || len(gs.trades) != 0 || sum.Errors != 1 || st.dataWrites() != 0 {

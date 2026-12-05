@@ -246,12 +246,12 @@ func TestIsErrorResult(t *testing.T) {
 
 func TestActivityDecimalNoFloat(t *testing.T) {
 	var a Activity
-	raw := `{"id":"x1","date":"2026-01-02T03:04:05.123+01:00","amount":46.36,"tax":8.18,"fee":null,"quantity":0.1}`
+	raw := `{"id":"x1","date":"2026-01-02T03:04:05.123+01:00","amount":31.25,"tax":6.50,"fee":null,"quantity":0.1}`
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if a.Amount == nil || !a.Amount.Equal(decimal.RequireFromString("46.36")) {
-		t.Fatalf("amount = %v, want 46.36", a.Amount)
+	if a.Amount == nil || !a.Amount.Equal(decimal.RequireFromString("31.25")) {
+		t.Fatalf("amount = %v, want 31.25", a.Amount)
 	}
 	if a.Fee != nil {
 		t.Errorf("fee = %v, want nil for JSON null", a.Fee)
@@ -263,8 +263,8 @@ func TestActivityDecimalNoFloat(t *testing.T) {
 		t.Errorf("date = %q, want it kept verbatim", a.Date)
 	}
 	sum := a.Amount.Add(*a.Tax)
-	if !sum.Equal(decimal.RequireFromString("54.54")) {
-		t.Errorf("amount+tax = %s, want 54.54", sum)
+	if !sum.Equal(decimal.RequireFromString("37.75")) {
+		t.Errorf("amount+tax = %s, want 37.75", sum)
 	}
 }
 
