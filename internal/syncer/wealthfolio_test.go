@@ -653,10 +653,12 @@ func TestWF_PreWindowActualRowCannotTakeMatch(t *testing.T) {
 // Actual row stays with the standard stage, which keeps its stored copy.
 func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
 	st := newWFStore()
-	// The bank row was synced earlier as a standalone transaction.
-	_ = st.UpsertEntity(state.Entity{Source: sourceActual, EntityType: entityTransaction, SourceID: "bank-1", SureID: "sure-standalone", PayloadHash: "h"})
 	fs := newWFSure()
 	bank := txRow("bank-1", "acc-bank", -50000, "2026-12-02")
+	// The bank row was synced earlier as a standalone transaction, with the
+	// real hash of its current payload, so the standard stage has nothing to do.
+	_ = st.UpsertEntity(state.Entity{Source: sourceActual, EntityType: entityTransaction, SourceID: "bank-1", SureID: "sure-standalone",
+		PayloadHash: standaloneHash(t, bank)})
 	deps := wfDeps(fs, st, wfExport(bank), wfTransfer("t-1", "wf-inv", "TRANSFER_IN", testStart, "500"))
 	e := New(deps)
 	withStages(e,
@@ -675,15 +677,13 @@ func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
 	if _, ok, _ := st.GetPair(sourceWealthfolio, "t-1"); ok {
 		t.Error("wealthfolio pair stored for an ineligible matched row")
 	}
-	// Neither stage deletes the Actual row. The standard stage may PATCH it
-	// (the stored hash is a placeholder), but only on its stored Sure id.
+	// The Wealthfolio stage must not delete the Actual row, and no Sure write
+	// of any kind happens.
 	if len(fs.txDeletes) != 0 || sum.Deleted != 0 {
 		t.Errorf("deletes = %v, summary deleted = %d, want none", fs.txDeletes, sum.Deleted)
 	}
-	for _, u := range fs.txUpdates {
-		if u.id != "sure-standalone" {
-			t.Errorf("update targets %q, want sure-standalone", u.id)
-		}
+	if n := fs.fakeSure.writeCount(); n != 0 {
+		t.Errorf("sure write calls = %d, want 0", n)
 	}
 	// The standard stage keeps the stored state for the row.
 	kept, ok := st.entity(sourceActual, entityTransaction, "bank-1")
@@ -779,4 +779,27 @@ func TestWF_MatchedPairInsideHistoryWindow(t *testing.T) {
 			t.Fatalf("history %q: pair with a pre-history Actual leg was stored", c.history)
 		}
 	}
+}
+
+// standaloneHash is the payload hash the standard stage computes for row on the
+// wfExport bank account, so a test can store it as already synced.
+func standaloneHash(t *testing.T, row actual.Transaction) string {
+	t.Helper()
+	res, err := actual.MapTransactions(wfExport(row), actual.Filters{})
+	if err != nil || len(res.Transactions) != 1 {
+		t.Fatalf("map row: err=%v n=%d", err, len(res.Transactions))
+	}
+	tx := res.Transactions[0]
+	tx.Currency = "EUR"
+	req, err := sure.MapTransaction(tx, sure.Resolver{
+		Accounts: map[string]string{"acc-bank": "sure-bank"}, Categories: map[string]string{}, Tags: map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("map request: %v", err)
+	}
+	h, err := sure.Hash(req)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	return h
 }
