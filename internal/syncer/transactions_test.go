@@ -301,7 +301,7 @@ func TestCaseABCDStandard(t *testing.T) {
 
 func TestStartDateBoundaryExcluded(t *testing.T) {
 	fs := newTxSure()
-	st := &txStore{entries: []state.Entity{txStored("tx-edge", "sure-tx-edge", "x", false)}}
+	st := &txStore{}
 	export := txExport(txRow("tx-edge", "acc-mapped", -500, testStart))
 
 	sum := runStandard(t, fs, st, export, false)
@@ -309,11 +309,28 @@ func TestStartDateBoundaryExcluded(t *testing.T) {
 	if n := fs.writeCount(); n != 0 {
 		t.Errorf("sure write calls = %d, want 0 for a row on start_date", n)
 	}
-	if len(st.marked) != 0 {
-		t.Errorf("marked deleted = %v, want none", st.marked)
-	}
 	if sum.Created != 0 || sum.Updated != 0 || sum.Deleted != 0 {
 		t.Errorf("summary = %+v, want no changes", sum)
+	}
+}
+
+// A stored row now dated on start_date is counted in the starting valuation,
+// so its synced copy is deleted (case D); keeping it would count it twice.
+func TestStartDateBoundaryStoredRowDeleted(t *testing.T) {
+	fs := newTxSure()
+	st := &txStore{entries: []state.Entity{txStored("tx-edge", "sure-tx-edge", "x", false)}}
+	export := txExport(txRow("tx-edge", "acc-mapped", -500, testStart))
+
+	sum := runStandard(t, fs, st, export, false)
+
+	if len(fs.deletes) != 1 || fs.deletes[0] != "sure-tx-edge" {
+		t.Errorf("deletes = %v, want [sure-tx-edge]", fs.deletes)
+	}
+	if len(fs.creates) != 0 || len(fs.updates) != 0 {
+		t.Errorf("creates=%d updates=%d, want 0 and 0", len(fs.creates), len(fs.updates))
+	}
+	if sum.Deleted != 1 {
+		t.Errorf("summary = %+v, want one delete", sum)
 	}
 }
 

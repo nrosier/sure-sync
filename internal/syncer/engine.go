@@ -326,7 +326,14 @@ func (e *Engine) mapDomain(rs *runState) error {
 	if err != nil {
 		return err
 	}
-	txs, err := actual.MapTransactions(rs.export, f)
+	// Only rows inside the sync window become domain rows. The full export
+	// stays in rs.export for the starting balance (valuation.go), which sums
+	// every row on or before StartDate. Mapping the window only keeps the
+	// stages as they were when the export started at StartDate: a row that
+	// leaves the window is absent, so the deletion passes delete it (case D),
+	// and a transfer leg whose partner is outside the window is unlinked and
+	// syncs as a plain row.
+	txs, err := actual.MapTransactions(windowExport(rs), f)
 	if err != nil {
 		return err
 	}
@@ -335,6 +342,20 @@ func (e *Engine) mapDomain(rs *runState) error {
 	rs.transactions = txs.Transactions
 	rs.txStats = txs.Stats
 	return nil
+}
+
+// windowExport returns rs.export with only the top-level rows inside the sync
+// window (split children stay with their parent). A row whose date is not a
+// valid YYYY-MM-DD is kept, so MapTransactions still rejects it.
+func windowExport(rs *runState) actual.Export {
+	out := rs.export
+	out.Transactions = make([]actual.Transaction, 0, len(rs.export.Transactions))
+	for _, tx := range rs.export.Transactions {
+		if _, err := time.Parse(isoDate, tx.Date); err != nil || rs.inSyncWindow(tx.Date) {
+			out.Transactions = append(out.Transactions, tx)
+		}
+	}
+	return out
 }
 
 // resolveAccounts reads the Sure lists, then resolves each mapped Actual
