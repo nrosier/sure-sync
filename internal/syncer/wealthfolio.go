@@ -171,8 +171,10 @@ func resolveWFAccounts(rs *runState) error {
 //     pass-2 match only records which Actual row it matched (keepLegs). It
 //     keeps a stored pair only when that pair's stored bank leg is this same
 //     row (syncWFPairs), as when a pair's Actual leg is re-dated onto
-//     StartDate. It never creates or updates a pair and does not claim the
-//     Actual row (matchedActual), so the standard stage handles that row.
+//     StartDate. It never creates or updates a pair. When it keeps a stored
+//     pair it claims that Actual row (matchedActual), so the standard stage
+//     does not also post it as a plain row; otherwise the standard stage
+//     handles the row.
 //
 // A pass-1 match is synced only when both legs are inside the sync window and
 // both accounts are mapped; otherwise it is counted as skipped and its Actual
@@ -236,10 +238,21 @@ func matchWFTransfers(rs *runState) error {
 		rs.sum.Skipped += unmatched
 		slog.Info("wealthfolio transfers skipped: no matching bank side", "count", unmatched)
 	}
+	var storedLegs map[string]string
+	if len(keepOnly) > 0 {
+		if storedLegs, err = storedWFBankLegs(rs); err != nil {
+			return err
+		}
+	}
 	for _, m := range keepOnly {
 		// Pass 2: may keep a stored pair on this exact bank leg; syncs nothing.
 		rs.wf.keepLegs[m.WF.SourceID] = m.Actual.SourceID
 		rs.sum.Skipped++
+		// A kept pair already carries this bank row as a leg, so the standard
+		// stage must not also sync it as a plain row.
+		if leg, ok := storedLegs[m.WF.SourceID]; ok && leg == m.Actual.SourceID {
+			rs.wf.matchedActual[m.Actual.SourceID] = true
+		}
 	}
 
 	for _, m := range matches {
@@ -263,6 +276,20 @@ func matchWFTransfers(rs *runState) error {
 		rs.wf.pairs = append(rs.wf.pairs, transferPair{id: m.WF.SourceID, legA: wfLeg, legB: m.Actual})
 	}
 	return nil
+}
+
+// storedWFBankLegs maps each stored Wealthfolio pair id to the Actual source
+// id of its bank leg.
+func storedWFBankLegs(rs *runState) (map[string]string, error) {
+	stored, err := rs.deps.Store.ListPairs(sourceWealthfolio, false)
+	if err != nil {
+		return nil, err
+	}
+	legs := make(map[string]string, len(stored))
+	for _, p := range stored {
+		legs[p.PairID] = p.LegBSourceID
+	}
+	return legs, nil
 }
 
 // wfItem is one trade or tax expense in processing order.
