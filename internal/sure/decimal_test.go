@@ -16,8 +16,8 @@ func TestParseDisplayDecimal(t *testing.T) {
 		{"$123.45", "123.45"},
 		{"2.4413", "2.4413"},
 		{"$67.89", "67.89"},
-		{"-$0.20", "-0.20"},
-		{"€1,000.00", "1000.00"},
+		{"-$1.23", "-1.23"},
+		{"€1,234.56", "1234.56"},
 		{"$0.00", "0"},
 		{"-€12,345,678.90", "-12345678.9"},
 		{"-2.4413", "-2.4413"},
@@ -42,7 +42,7 @@ func TestParseDisplayDecimalRejects(t *testing.T) {
 	for _, in := range []string{"", "   ", "$", "abc", "$1,00.00", "1.2.3", "--$1", "$$1", "1e5", "$" + secret + "x", "1,0000.00", ",100", "N/A",
 		// With a currency symbol, exactly two fraction digits are required, so
 		// a dot used as a thousands separator is rejected, never misread.
-		"€1.000", "€12.345", "€1.000,00", "$5", "€1,000", "$1.5", "$1.234"} {
+		"€1.000", "€12.345", "€1.000,00", "$5", "€1,234", "$1.5", "$1.234"} {
 		_, err := parseDisplayDecimal("trade.price", in)
 		var de *DecodeError
 		if !errors.As(err, &de) {
@@ -70,13 +70,13 @@ func TestParseDisplayDecimalDotThousandsNeverMisread(t *testing.T) {
 
 func TestValuationDecodeAccountID(t *testing.T) {
 	var v Valuation
-	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€9.99","account":{"id":"acc-7","name":"x"}}`), &v); err != nil {
+	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€12.34","account":{"id":"acc-7","name":"x"}}`), &v); err != nil {
 		t.Fatal(err)
 	}
 	if v.AccountID != "acc-7" {
 		t.Fatalf("AccountID = %q, want acc-7 from account.id", v.AccountID)
 	}
-	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€9.99"}`), &v); err != nil {
+	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€12.34"}`), &v); err != nil {
 		t.Fatal(err)
 	}
 	if v.AccountID != "" {
@@ -148,12 +148,12 @@ func TestTradeDecodeDisplayStrings(t *testing.T) {
 	body := `{"id":"t-1","date":"2026-03-02","amount":"$123.45","currency":"USD","qty":"2.4413",
 		"price":"$67.89","investment_activity_label":"Buy","fee":"$0.00","fee_decimal":"0.0",
 		"account":{"id":"acc-9","name":"Inv","account_type":"investment"},
-		"security":{"id":"sec-1","ticker":"TICK.D","name":"TICK.D"}}`
+		"security":{"id":"sec-1","ticker":"TICK.B","name":"TICK.B"}}`
 	var tr Trade
 	if err := json.Unmarshal([]byte(body), &tr); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if tr.Type != TradeBuy || tr.AccountID != "acc-9" || tr.Date != "2026-03-02" || tr.Security.Ticker != "TICK.D" {
+	if tr.Type != TradeBuy || tr.AccountID != "acc-9" || tr.Date != "2026-03-02" || tr.Security.Ticker != "TICK.B" {
 		t.Fatalf("trade = %+v", tr)
 	}
 	for name, pair := range map[string][2]decimal.Decimal{
@@ -182,10 +182,10 @@ func TestTradeDecodePrefersMachineField(t *testing.T) {
 // must never derive a direction from it (SPEC §4.4 item 2).
 func TestTradeDecodeKeepsReturnedSign(t *testing.T) {
 	var tr Trade
-	if err := json.Unmarshal([]byte(`{"id":"t","amount":"-$0.20","investment_activity_label":"Dividend"}`), &tr); err != nil {
+	if err := json.Unmarshal([]byte(`{"id":"t","amount":"-$1.23","investment_activity_label":"Dividend"}`), &tr); err != nil {
 		t.Fatal(err)
 	}
-	if !tr.Amount.Equal(decimal.RequireFromString("-0.20")) || tr.Type != TradeDividend {
+	if !tr.Amount.Equal(decimal.RequireFromString("-1.23")) || tr.Type != TradeDividend {
 		t.Fatalf("amount=%s type=%s", tr.Amount, tr.Type)
 	}
 }
@@ -207,10 +207,10 @@ func TestTradeDecodeMalformedNamesField(t *testing.T) {
 
 func TestValuationDecodeDisplayString(t *testing.T) {
 	var v Valuation
-	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€1,000.00","notes":"n","kind":"reconciliation"}`), &v); err != nil {
+	if err := json.Unmarshal([]byte(`{"id":"v","date":"2026-01-01","amount":"€1,234.56","notes":"n","kind":"reconciliation"}`), &v); err != nil {
 		t.Fatal(err)
 	}
-	if !v.Amount.Equal(decimal.RequireFromString("1000")) || v.Notes != "n" {
+	if !v.Amount.Equal(decimal.RequireFromString("1234.56")) || v.Notes != "n" {
 		t.Fatalf("valuation = %+v", v)
 	}
 	err := json.Unmarshal([]byte(`{"id":"v","amount":" "}`), &v)
@@ -225,7 +225,7 @@ func TestCreateTradeDecodesDisplayReply(t *testing.T) {
 		okJSON(w, 201, `{"id":"trade-9","date":"2026-03-02","amount":"$123.45","qty":"2.4413","price":"$67.89","fee":"$0.00","investment_activity_label":"Buy"}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
-	got, err := c.CreateTrade(context.Background(), TradeRequest{AccountID: "a", Date: "2026-03-02", Type: TradeBuy, Currency: "USD", Ticker: "TICK.D"})
+	got, err := c.CreateTrade(context.Background(), TradeRequest{AccountID: "a", Date: "2026-03-02", Type: TradeBuy, Currency: "USD", Ticker: "TICK.B"})
 	if err != nil {
 		t.Fatalf("CreateTrade: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestCreateTradeMalformedReplyNamesField(t *testing.T) {
 		okJSON(w, 201, `{"id":"trade-9","price":"$9x9"}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{})
-	_, err := c.CreateTrade(context.Background(), TradeRequest{AccountID: "a", Date: "2026-03-02", Type: TradeBuy, Currency: "USD", Ticker: "TICK.D"})
+	_, err := c.CreateTrade(context.Background(), TradeRequest{AccountID: "a", Date: "2026-03-02", Type: TradeBuy, Currency: "USD", Ticker: "TICK.B"})
 	var de *DecodeError
 	if !errors.As(err, &de) || de.Field != "trade.price" {
 		t.Fatalf("err = %v, want DecodeError for trade.price", err)
@@ -269,7 +269,7 @@ func TestCreateAndUpdateValuationDecodeDisplayReply(t *testing.T) {
 }
 
 const displayTradeRow = `{"id":"%s","date":"2026-03-02","amount":"$123.45","currency":"USD","qty":"2.4413","price":"$67.89",
-	"investment_activity_label":"%s","fee":"$0.00","fee_decimal":"0.0","account":{"id":"acc-1"},"security":{"ticker":"TICK.D"}}`
+	"investment_activity_label":"%s","fee":"$0.00","fee_decimal":"0.0","account":{"id":"acc-1"},"security":{"ticker":"TICK.B"}}`
 
 func displayRow(id, label string) string {
 	return strings.Replace(strings.Replace(displayTradeRow, "%s", id, 1), "%s", label, 1)
@@ -339,7 +339,7 @@ func TestListTransactionsAndValuationsSendAccountFilter(t *testing.T) {
 			okJSON(w, 200, `{"transactions":[{"id":"x","date":"2026-03-01","amount":"-$1,000.00","amount_decimal":"-1000.0","classification":"income","external_id":null,"account":{"id":"acc-1"}}],"pagination":{"total_pages":1}}`)
 			return
 		}
-		okJSON(w, 200, `{"valuations":[{"id":"v","date":"2026-01-01","amount":"€9.99","notes":"sure-sync reconciliation"}],"pagination":{"total_pages":1}}`)
+		okJSON(w, 200, `{"valuations":[{"id":"v","date":"2026-01-01","amount":"€12.34","notes":"sure-sync reconciliation"}],"pagination":{"total_pages":1}}`)
 	})
 	c := newTestClient(t, f.srv.URL, &sleepRecorder{}, WithDryRun(true))
 	txs, err := c.ListTransactions(context.Background(), "acc-1")
@@ -350,7 +350,7 @@ func TestListTransactionsAndValuationsSendAccountFilter(t *testing.T) {
 		t.Errorf("transactions query %q lacks account_id", f.last().Query)
 	}
 	vals, err := c.ListValuations(context.Background(), "acc-1")
-	if err != nil || len(vals) != 1 || !vals[0].Amount.Equal(decimal.RequireFromString("9.99")) {
+	if err != nil || len(vals) != 1 || !vals[0].Amount.Equal(decimal.RequireFromString("12.34")) {
 		t.Fatalf("ListValuations = %+v, %v", vals, err)
 	}
 	if !strings.Contains(f.last().Query, "account_id=acc-1") {

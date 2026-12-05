@@ -26,8 +26,8 @@ var plainNumber = regexp.MustCompile(`^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[
 
 // parseDisplayDecimal parses a money or share value as Sure returns it: either a
 // plain decimal ("2.4413") or a display string with one currency symbol, comma
-// thousands separators, and an optional leading minus ("$123.45", "-$0.20",
-// "€1,000.00"). The sign is kept as written; callers must never derive a trade
+// thousands separators, and an optional leading minus ("$123.45", "-$1.23",
+// "€1,234.56"). The sign is kept as written; callers must never derive a trade
 // direction from it (SPEC §4.4 item 2). It never goes through float64. A blank
 // or malformed value is a DecodeError naming field.
 func parseDisplayDecimal(field, s string) (decimal.Decimal, error) {

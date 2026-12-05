@@ -256,7 +256,7 @@ func wfBuy(id, account, date, qty, price string) wealthfolio.Activity {
 func wfDividend(id, account, date, amount, tax string) wealthfolio.Activity {
 	return wealthfolio.Activity{
 		ID: id, AccountID: wfStr(account), ActivityType: wfStr("DIVIDEND"), Status: wfStr("POSTED"),
-		Currency: wfStr("USD"), Date: wfDate(date), Symbol: wfStr("TICK.D"),
+		Currency: wfStr("USD"), Date: wfDate(date), Symbol: wfStr("TICK.B"),
 		Amount: wfDec(amount), Tax: wfDec(tax),
 	}
 }

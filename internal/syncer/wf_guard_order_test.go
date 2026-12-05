@@ -29,18 +29,18 @@ func bothOrders(rows []sure.Trade) map[string][]sure.Trade {
 	return map[string][]sure.Trade{"forward": rows, "reverse": reverseTrades(rows)}
 }
 
-// Scenario A: the early check and take must agree. Rows 2.2, 2, 2; a-1 and
-// a-2 both want 2.2. a-1 takes the exact row, a-2 is ambiguous (2 and 2), so
+// Scenario A: the early check and take must agree. Rows 2.4, 2, 2; a-1 and
+// a-2 both want 2.4. a-1 takes the exact row, a-2 is ambiguous (2 and 2), so
 // the account blocks before any create, including the earlier a-0.
 func TestGuardScenarioANoCreateAtAll(t *testing.T) {
-	for name, list := range bothOrders(guardRows(t, "2026-12-05", "2.2", "2", "2")) {
+	for name, list := range bothOrders(guardRows(t, "2026-12-05", "2.4", "2", "2")) {
 		st := newWFStore()
 		gs := newGuardSure()
 		gs.existing["sure-inv"] = list
 		deps := wfDeps(gs.wfSure, st, wfExport(),
 			wfBuy("a-0", "wf-inv", "2026-12-03", "5", "10"),
-			wfBuy("a-1", "wf-inv", "2026-12-05", "2.2", "10"),
-			wfBuy("a-2", "wf-inv", "2026-12-05", "2.2", "10"))
+			wfBuy("a-1", "wf-inv", "2026-12-05", "2.4", "10"),
+			wfBuy("a-2", "wf-inv", "2026-12-05", "2.4", "10"))
 		deps.Sure = gs
 		sum := runWF(t, deps, false)
 		if sum.Errors != 1 || sum.Created != 0 || len(gs.trades) != 0 || gs.writeCount() != 0 || st.dataWrites() != 0 {
@@ -54,11 +54,11 @@ func TestGuardScenarioANoCreateAtAll(t *testing.T) {
 func TestGuardScenarioADryRun(t *testing.T) {
 	st := newWFStore()
 	gs := newGuardSure()
-	gs.existing["sure-inv"] = guardRows(t, "2026-12-05", "2.2", "2", "2")
+	gs.existing["sure-inv"] = guardRows(t, "2026-12-05", "2.4", "2", "2")
 	deps := wfDeps(gs.wfSure, st, wfExport(),
 		wfBuy("a-0", "wf-inv", "2026-12-03", "5", "10"),
-		wfBuy("a-1", "wf-inv", "2026-12-05", "2.2", "10"),
-		wfBuy("a-2", "wf-inv", "2026-12-05", "2.2", "10"))
+		wfBuy("a-1", "wf-inv", "2026-12-05", "2.4", "10"),
+		wfBuy("a-2", "wf-inv", "2026-12-05", "2.4", "10"))
 	deps.Sure = gs
 	sum := runWF(t, deps, true)
 	if sum.Errors != 1 || sum.Created != 0 || gs.writeCount() != 0 || st.dataWrites() != 0 {
@@ -66,25 +66,25 @@ func TestGuardScenarioADryRun(t *testing.T) {
 	}
 }
 
-// Scenario B: Sure rows 2.2, 2.2, 2.21 with an exact 2.2 trade and a 2.4413
+// Scenario B: Sure rows 2.4, 2.4, 2.44 with an exact 2.4 trade and a 2.4413
 // trade. The result depends only on the processing order (date, source id),
 // and the early check and the real run use the same order, so they agree.
 //
-// a-1 = 2.2, a-2 = 2.4413: a-1 takes one 2.2 row; 2.4413 then rounds to the
-// other 2.2 and to 2.21, which is ambiguous. The account blocks before any
+// a-1 = 2.4, a-2 = 2.4413: a-1 takes one 2.4 row; 2.4413 then rounds to the
+// other 2.4 and to 2.44, which is ambiguous. The account blocks before any
 // create, in both reply orders.
 //
-// a-1 = 2.4413, a-2 = 2.2: the pending exact 2.2 reserves the 2.2 rows, so
-// 2.4413 takes 2.21 and 2.2 takes a 2.2 row. No error, in both reply orders.
+// a-1 = 2.4413, a-2 = 2.4: the pending exact 2.4 reserves the 2.4 rows, so
+// 2.4413 takes 2.44 and 2.4 takes a 2.4 row. No error, in both reply orders.
 func TestGuardScenarioBOrderIsDeterministic(t *testing.T) {
-	rows := guardRows(t, "2026-12-05", "2.2", "2.2", "2.21")
+	rows := guardRows(t, "2026-12-05", "2.4", "2.4", "2.44")
 	for name, list := range bothOrders(rows) {
 		st := newWFStore()
 		gs := newGuardSure()
 		gs.existing["sure-inv"] = list
 		deps := wfDeps(gs.wfSure, st, wfExport(),
 			wfBuy("a-0", "wf-inv", "2026-12-03", "5", "10"),
-			wfBuy("a-1", "wf-inv", "2026-12-05", "2.2", "10"),
+			wfBuy("a-1", "wf-inv", "2026-12-05", "2.4", "10"),
 			wfBuy("a-2", "wf-inv", "2026-12-05", "2.4413", "10"))
 		deps.Sure = gs
 		sum := runWF(t, deps, false)
@@ -98,43 +98,43 @@ func TestGuardScenarioBOrderIsDeterministic(t *testing.T) {
 		gs.existing["sure-inv"] = list
 		deps := wfDeps(gs.wfSure, st, wfExport(),
 			wfBuy("a-1", "wf-inv", "2026-12-05", "2.4413", "10"),
-			wfBuy("a-2", "wf-inv", "2026-12-05", "2.2", "10"))
+			wfBuy("a-2", "wf-inv", "2026-12-05", "2.4", "10"))
 		deps.Sure = gs
 		sum := runWF(t, deps, false)
 		if sum.Errors != 0 || sum.Created != 0 {
 			t.Fatalf("%s rounded-first: errors=%d created=%d, want 0,0", name, sum.Errors, sum.Created)
 		}
-		if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.21-c" {
-			t.Errorf("%s: a-1 (2.4413) seeded %q, want the 2.21 row", name, e.SureID)
+		if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.44-c" {
+			t.Errorf("%s: a-1 (2.4413) seeded %q, want the 2.44 row", name, e.SureID)
 		}
 	}
 }
 
-// The case the old early check blocked wrongly: rows 2.2 and 2.21, requests
-// 2.2001 and 2.4413. take gives a unique correct assignment, so nothing blocks.
+// The case the old early check blocked wrongly: rows 2.4 and 2.44, requests
+// 2.4001 and 2.4413. take gives a unique correct assignment, so nothing blocks.
 func TestGuardUniqueAssignmentNotBlocked(t *testing.T) {
 	st := newWFStore()
 	gs := newGuardSure()
-	gs.existing["sure-inv"] = guardRows(t, "2026-12-05", "2.2", "2.21")
+	gs.existing["sure-inv"] = guardRows(t, "2026-12-05", "2.4", "2.44")
 	deps := wfDeps(gs.wfSure, st, wfExport(),
-		wfBuy("a-1", "wf-inv", "2026-12-05", "2.2001", "10"),
+		wfBuy("a-1", "wf-inv", "2026-12-05", "2.4001", "10"),
 		wfBuy("a-2", "wf-inv", "2026-12-05", "2.4413", "10"))
 	deps.Sure = gs
 	sum := runWF(t, deps, false)
 	if sum.Errors != 0 || sum.Created != 0 {
 		t.Fatalf("errors=%d created=%d, want 0,0", sum.Errors, sum.Created)
 	}
-	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.2-a" {
-		t.Errorf("a-1 (2.2001) seeded %q, want the 2.2 row", e.SureID)
+	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.4-a" {
+		t.Errorf("a-1 (2.4001) seeded %q, want the 2.4 row", e.SureID)
 	}
-	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-2"); e.SureID != "sure-2.21-b" {
-		t.Errorf("a-2 (2.4413) seeded %q, want the 2.21 row", e.SureID)
+	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-2"); e.SureID != "sure-2.44-b" {
+		t.Errorf("a-2 (2.4413) seeded %q, want the 2.44 row", e.SureID)
 	}
 }
 
 // An exact row wins even with several rounded rows present.
 func TestGuardExactWinsAmongRoundedRows(t *testing.T) {
-	for name, list := range bothOrders(guardRows(t, "2026-12-05", "2.4413", "2.21", "2.2")) {
+	for name, list := range bothOrders(guardRows(t, "2026-12-05", "2.4413", "2.44", "2.4")) {
 		st := newWFStore()
 		gs := newGuardSure()
 		gs.existing["sure-inv"] = list
