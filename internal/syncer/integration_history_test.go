@@ -894,17 +894,149 @@ func TestHistoryWFPairActualLegRedatedToStartDateKept(t *testing.T) {
 	for run := 2; run <= 3; run++ {
 		h.run(false)
 		muts := mock.takeMutations()
-		for _, m := range muts {
-			if m.method == http.MethodDelete {
-				t.Fatalf("run %d sent DELETE %s, want no delete for either leg", run, m.path)
-			}
+		// No transaction write of any kind: no DELETE of either leg, and no
+		// PATCH or POST (pass 2 must not update the pair). The anchor
+		// valuation PATCH is allowed, because the re-dated row changes it.
+		if n := txWrites(muts); n != 0 {
+			t.Fatalf("run %d sent %d transaction writes, want 0: %+v", run, n, muts)
 		}
 		if run == 3 && len(muts) != 0 {
+			// Run 3 sends nothing at all.
 			t.Fatalf("run 3 sent %d mutating requests, want 0", len(muts))
 		}
 		pairs, err = h.store.ListPairs(sourceWealthfolio, false)
 		if err != nil || len(pairs) != 1 || pairs[0].SureIDA != stored.SureIDA || pairs[0].SureIDB != stored.SureIDB {
 			t.Fatalf("run %d wealthfolio pairs = %+v (err %v), want the stored pair kept", run, pairs, err)
 		}
+	}
+}
+
+// txWrites counts POST, PATCH, PUT and DELETE requests on transactions.
+func txWrites(muts []integMutation) int {
+	n := 0
+	for _, m := range muts {
+		if strings.HasPrefix(m.path, "/api/v1/transactions") {
+			n++
+		}
+	}
+	return n
+}
+
+// countExternalID counts the Sure transactions that carry exactly ext.
+func countExternalID(m *integSureMock, ext string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, t := range m.txs {
+		if t.externalID == ext {
+			n++
+		}
+	}
+	return n
+}
+
+// keepOnlyRows are the F1/F2 fixture rows (default config, start 2026-01-01):
+// W1 is a transfer on start_date and W2 one the next day, both 250.00; bank-s
+// is an Actual row on start_date and bank-i one on 2026-01-03.
+func keepOnlyTransfer(id, date string) wealthfolio.Activity {
+	return wealthfolio.Activity{
+		ID: id, AccountID: wfStr(integWFAccount), ActivityType: wfStr("TRANSFER_IN"), Status: wfStr("POSTED"),
+		Currency: wfStr("EUR"), Date: wfDate(date), Amount: wfDec("250"),
+	}
+}
+
+// A stored pair W2/bank-i exists. A same-amount transfer W1 on start_date and
+// an Actual row bank-s on start_date are then added. W2 must keep its pair
+// with bank-i; bank-i must not also be POSTed as a plain row (it would be in
+// Sure twice); nothing is deleted; runs 2 and 3 send no transaction writes.
+func TestHistoryWFKeepOnlyForStoredBankLeg(t *testing.T) {
+	export := histExport()
+	export.Transactions = append(export.Transactions, histRow("bank-i", integActualAccountA, -25000, "2026-01-03"))
+	mock := integWFMock()
+	h := newHistWFTransferHarness(t, mock, export, []wealthfolio.Activity{keepOnlyTransfer("W2", "2026-01-02")})
+	h.run(false)
+	pairs, err := h.store.ListPairs(sourceWealthfolio, false)
+	if err != nil || len(pairs) != 1 || pairs[0].PairID != "W2" || pairs[0].LegBSourceID != "bank-i" {
+		t.Fatalf("run 1 pairs = %+v (err %v), want W2/bank-i", pairs, err)
+	}
+	stored := pairs[0]
+	mock.takeMutations()
+
+	// Add W1 and bank-s, both on start_date.
+	h.reader.export.Transactions = append(append([]actual.Transaction(nil), h.reader.export.Transactions...),
+		histRow("bank-s", integActualAccountA, -25000, histStart))
+	h.engine.deps.WFReader = &fakeWFReader{rows: []wealthfolio.Activity{
+		keepOnlyTransfer("W1", histStart), keepOnlyTransfer("W2", "2026-01-02"),
+	}}
+
+	for run := 2; run <= 3; run++ {
+		h.run(false)
+		muts := mock.takeMutations()
+		if n := txWrites(muts); n != 0 {
+			t.Fatalf("run %d sent %d transaction writes, want 0: %+v", run, n, muts)
+		}
+		if n := countExternalID(mock, "actual:bank-i"); n != 0 {
+			t.Fatalf("run %d: bank-i was also POSTed as a plain row (%d), so it is in Sure twice", run, n)
+		}
+		pairs, err = h.store.ListPairs(sourceWealthfolio, false)
+		if err != nil || len(pairs) != 1 || pairs[0].PairID != "W2" || pairs[0].SureIDA != stored.SureIDA || pairs[0].SureIDB != stored.SureIDB {
+			t.Fatalf("run %d pairs = %+v (err %v), want the stored W2 pair kept", run, pairs, err)
+		}
+	}
+}
+
+// Fresh state, the same rows as TestHistoryWFKeepOnlyForStoredBankLeg. W2 must
+// create the pair W2/bank-i. On main (c0b97c1) the same fixture gives that
+// pair: there W1 (on start_date) is matched first and takes bank-s (0 days
+// apart), leaving bank-i for W2, and only W2/bank-i has both legs after
+// start_date. Here W1 is outside the window and never offered bank-i.
+func TestHistoryWFFreshStateMatchesMain(t *testing.T) {
+	export := histExport()
+	export.Transactions = append(export.Transactions,
+		histRow("bank-s", integActualAccountA, -25000, histStart),
+		histRow("bank-i", integActualAccountA, -25000, "2026-01-03"))
+	mock := integWFMock()
+	h := newHistWFTransferHarness(t, mock, export, []wealthfolio.Activity{
+		keepOnlyTransfer("W1", histStart), keepOnlyTransfer("W2", "2026-01-02"),
+	})
+	h.run(false)
+	pairs, err := h.store.ListPairs(sourceWealthfolio, false)
+	if err != nil || len(pairs) != 1 || pairs[0].PairID != "W2" || pairs[0].LegBSourceID != "bank-i" {
+		t.Fatalf("pairs = %+v (err %v), want exactly W2/bank-i", pairs, err)
+	}
+	if n := countExternalID(mock, "actual:bank-i") + countExternalID(mock, "actual:bank-s"); n != 0 {
+		t.Fatalf("%d plain bank rows in Sure, want 0", n)
+	}
+	mock.takeMutations()
+	h.run(false)
+	if n := len(mock.takeMutations()); n != 0 {
+		t.Fatalf("run 2 sent %d mutating requests, want 0", n)
+	}
+}
+
+// A stored pair W/bank-old exists. bank-old is then removed from Actual, and
+// a different same-amount row bank-new appears on start_date. Pass 2 matches W
+// to bank-new, but that is not the stored bank leg, so the stored pair is not
+// kept on it: it is removed (case D) and nothing new is created.
+func TestHistoryWFKeepOnlyRequiresSameBankLeg(t *testing.T) {
+	export := histExport()
+	export.Transactions = append(export.Transactions, histRow("bank-old", integActualAccountA, -25000, "2026-01-03"))
+	mock := integWFMock()
+	h := newHistWFTransferHarness(t, mock, export, []wealthfolio.Activity{keepOnlyTransfer("W", "2026-01-02")})
+	h.run(false)
+	if pairs, _ := h.store.ListPairs(sourceWealthfolio, false); len(pairs) != 1 || pairs[0].LegBSourceID != "bank-old" {
+		t.Fatalf("run 1 pairs = %+v, want W/bank-old", pairs)
+	}
+	mock.takeMutations()
+
+	h.reader.remove(t, "bank-old")
+	h.reader.export.Transactions = append(append([]actual.Transaction(nil), h.reader.export.Transactions...),
+		histRow("bank-new", integActualAccountA, -25000, histStart))
+	h.run(false)
+	if pairs, _ := h.store.ListPairs(sourceWealthfolio, false); len(pairs) != 0 {
+		t.Fatalf("run 2 pairs = %+v, want the stale pair removed", pairs)
+	}
+	if n := countExternalID(mock, "actual:bank-new") + countExternalID(mock, "wealthfolio:W"); n != 0 {
+		t.Fatalf("run 2 left or created %d records for the start_date row or W, want 0", n)
 	}
 }
