@@ -846,3 +846,65 @@ func TestHistorySplitRedatedToStartDateIsDeleted(t *testing.T) {
 		t.Fatalf("run 3 sent %d mutating requests, want 0", n)
 	}
 }
+
+// newHistWFTransferHarness is newHistHarness with one Wealthfolio transfer
+// account paired with Actual account A, default config (history unset).
+func newHistWFTransferHarness(t *testing.T, mock *integSureMock, export actual.Export, rows []wealthfolio.Activity) *integHarness {
+	t.Helper()
+	h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), export, "", false, false)
+	h.engine = New(Deps{
+		Reader: h.reader, Sure: h.engine.deps.Sure, Store: h.store,
+		AccountMap:     map[string]string{integActualAccountA: integSureAccountA, integActualAccountB: integSureAccountB},
+		ActualCurrency: map[string]string{integActualAccountA: "EUR", integActualAccountB: "EUR"},
+		StartDate:      histStart,
+		WFReader:       &fakeWFReader{rows: rows},
+		WFAccountMap:   map[string]string{integWFAccount: integSureInvest},
+		WFTransferMap:  map[string]string{integWFAccount: integActualAccountA},
+	})
+	return h
+}
+
+// Default config. A Wealthfolio transfer (2026-01-02) and its Actual bank leg
+// (2026-01-03) sync as one pair. The Actual leg is then re-dated to exactly
+// start_date. The stored pair must be kept: no DELETE for either Sure leg, the
+// same Sure ids, and later runs send nothing.
+func TestHistoryWFPairActualLegRedatedToStartDateKept(t *testing.T) {
+	transfer := wealthfolio.Activity{
+		ID: "wf-x", AccountID: wfStr(integWFAccount), ActivityType: wfStr("TRANSFER_IN"), Status: wfStr("POSTED"),
+		Currency: wfStr("EUR"), Date: wfDate("2026-01-02"), Amount: wfDec("250"),
+	}
+	export := histExport()
+	export.Transactions = append(export.Transactions, histRow("bank-x", integActualAccountA, -25000, "2026-01-03"))
+	mock := integWFMock()
+	h := newHistWFTransferHarness(t, mock, export, []wealthfolio.Activity{transfer})
+
+	h.run(false)
+	pairs, err := h.store.ListPairs(sourceWealthfolio, false)
+	if err != nil || len(pairs) != 1 {
+		t.Fatalf("run 1 wealthfolio pairs = %d (err %v), want 1", len(pairs), err)
+	}
+	stored := pairs[0]
+	mock.takeMutations()
+
+	idx := h.reader.indexOf(t, "bank-x")
+	txs := append([]actual.Transaction(nil), h.reader.export.Transactions...)
+	txs[idx].Date = histStart
+	h.reader.export.Transactions = txs
+
+	for run := 2; run <= 3; run++ {
+		h.run(false)
+		muts := mock.takeMutations()
+		for _, m := range muts {
+			if m.method == http.MethodDelete {
+				t.Fatalf("run %d sent DELETE %s, want no delete for either leg", run, m.path)
+			}
+		}
+		if run == 3 && len(muts) != 0 {
+			t.Fatalf("run 3 sent %d mutating requests, want 0", len(muts))
+		}
+		pairs, err = h.store.ListPairs(sourceWealthfolio, false)
+		if err != nil || len(pairs) != 1 || pairs[0].SureIDA != stored.SureIDA || pairs[0].SureIDB != stored.SureIDB {
+			t.Fatalf("run %d wealthfolio pairs = %+v (err %v), want the stored pair kept", run, pairs, err)
+		}
+	}
+}
