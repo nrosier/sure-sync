@@ -55,8 +55,8 @@ func TestGuardMatchesActivityLabelAndSeedsSameHash(t *testing.T) {
 	gs := newGuardSure()
 	// Sure's shape: no "type" key, label "Buy", account nested, display money.
 	gs.existing["sure-inv"] = []sure.Trade{decodedTrade(t, `{"id":"sure-old","date":"2026-12-03",
-		"investment_activity_label":"Buy","qty":"2.0","price":"€10.00","amount":"€20.00","fee":"€1.00",
-		"account":{"id":"sure-inv"},"security":{"ticker":"IWDA.AS"}}`)}
+		"investment_activity_label":"Buy","qty":"2.0","price":"€12.34","amount":"€20.00","fee":"€1.00",
+		"account":{"id":"sure-inv"},"security":{"ticker":"TICK.A"}}`)}
 	buy := wfBuy("a-1", "wf-inv", "2026-12-03", "2", "10")
 	deps := wfDeps(gs.wfSure, st, wfExport(), buy)
 	deps.Sure = gs
@@ -91,7 +91,7 @@ func TestGuardTwoSameDayBuysOneExistingCreatesSecond(t *testing.T) {
 	st := newWFStore()
 	gs := newGuardSure()
 	gs.existing["sure-inv"] = []sure.Trade{decodedTrade(t, `{"id":"sure-old","date":"2026-12-03",
-		"investment_activity_label":"Buy","qty":"3.0","price":"€10.00","account":{"id":"sure-inv"},"security":{"ticker":"IWDA.AS"}}`)}
+		"investment_activity_label":"Buy","qty":"3.0","price":"€12.34","account":{"id":"sure-inv"},"security":{"ticker":"TICK.A"}}`)}
 	deps := wfDeps(gs.wfSure, st, wfExport(),
 		wfBuy("a-1", "wf-inv", "2026-12-03", "2", "10"),
 		wfBuy("a-2", "wf-inv", "2026-12-03", "3", "10"))
@@ -119,7 +119,7 @@ func TestGuardPrefersSameSizeAmongSameKey(t *testing.T) {
 	gs := newGuardSure()
 	row := func(id, qty string) sure.Trade {
 		return decodedTrade(t, `{"id":"`+id+`","date":"2026-12-03","investment_activity_label":"Buy","qty":"`+qty+
-			`","price":"€10.00","account":{"id":"sure-inv"},"security":{"ticker":"IWDA.AS"}}`)
+			`","price":"€12.34","account":{"id":"sure-inv"},"security":{"ticker":"TICK.A"}}`)
 	}
 	gs.existing["sure-inv"] = []sure.Trade{row("sure-q3", "3"), row("sure-q2", "2")}
 	deps := wfDeps(gs.wfSure, st, wfExport(),
