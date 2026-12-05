@@ -613,12 +613,16 @@ func TestWF_StandardStageSkipsMatchedActualRow(t *testing.T) {
 // is on start_date, so the pair is not synced and matchedActual is not set. The
 // row must stay with the standard stage: its stored state is kept, it is never
 // deleted, and the Wealthfolio stage creates no pair for it.
-func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
+// The Wealthfolio leg is inside the window but its only Actual match is on
+// start_date (outside the window). The pre-window row cannot take the match,
+// so no pair is created and the transfer is counted unmatched. The row is in
+// the starting valuation, so its earlier standalone copy is deleted by the
+// standard stage (case D), never by the Wealthfolio stage.
+func TestWF_PreWindowActualRowCannotTakeMatch(t *testing.T) {
 	st := newWFStore()
 	// The bank row was synced earlier as a standalone transaction.
 	_ = st.UpsertEntity(state.Entity{Source: sourceActual, EntityType: entityTransaction, SourceID: "bank-1", SureID: "sure-standalone", PayloadHash: "h"})
 	fs := newWFSure()
-	// On start_date: not after it, so the pair leg is ineligible.
 	bank := txRow("bank-1", "acc-bank", -50000, testStart)
 	deps := wfDeps(fs, st, wfExport(bank), wfTransfer("t-1", "wf-inv", "TRANSFER_IN", "2026-12-03", "500"))
 	e := New(deps)
@@ -630,21 +634,56 @@ func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// The Wealthfolio pair must not be created for the ineligible row.
 	if len(fs.txCreates) != 0 {
-		t.Errorf("creates = %+v, want none (no pair, and the row is on start_date)", fs.txCreates)
+		t.Errorf("creates = %+v, want none", fs.txCreates)
+	}
+	if _, ok, _ := st.GetPair(sourceWealthfolio, "t-1"); ok {
+		t.Error("wealthfolio pair stored with a pre-window Actual leg")
+	}
+	if sum.Skipped != 1 {
+		t.Errorf("skipped = %d, want 1 (unmatched transfer)", sum.Skipped)
+	}
+	if len(fs.txDeletes) != 1 || fs.txDeletes[0] != "sure-standalone" || sum.Deleted != 1 {
+		t.Errorf("deletes = %v deleted=%d, want the stale standalone copy deleted once", fs.txDeletes, sum.Deleted)
+	}
+}
+
+// A matched pair whose Wealthfolio leg is outside the window (on start_date)
+// and whose Actual leg is inside it is ineligible: no pair is created, and the
+// Actual row stays with the standard stage, which keeps its stored copy.
+func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
+	st := newWFStore()
+	// The bank row was synced earlier as a standalone transaction.
+	_ = st.UpsertEntity(state.Entity{Source: sourceActual, EntityType: entityTransaction, SourceID: "bank-1", SureID: "sure-standalone", PayloadHash: "h"})
+	fs := newWFSure()
+	bank := txRow("bank-1", "acc-bank", -50000, "2026-12-02")
+	deps := wfDeps(fs, st, wfExport(bank), wfTransfer("t-1", "wf-inv", "TRANSFER_IN", testStart, "500"))
+	e := New(deps)
+	withStages(e,
+		stage{name: "transactions", run: syncStandardTransactions},
+		stage{name: "wealthfolio", run: syncWealthfolioActivities},
+	)
+	sum, err := e.Run(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The Wealthfolio pair must not be created for the ineligible match.
+	if len(fs.txCreates) != 0 {
+		t.Errorf("creates = %+v, want none (no pair, and the row is already stored)", fs.txCreates)
 	}
 	if _, ok, _ := st.GetPair(sourceWealthfolio, "t-1"); ok {
 		t.Error("wealthfolio pair stored for an ineligible matched row")
 	}
-	// The Wealthfolio stage must not delete the Actual row, and no Sure write
-	// of any kind happens.
+	// Neither stage deletes the Actual row. The standard stage may PATCH it
+	// (the stored hash is a placeholder), but only on its stored Sure id.
 	if len(fs.txDeletes) != 0 || sum.Deleted != 0 {
 		t.Errorf("deletes = %v, summary deleted = %d, want none", fs.txDeletes, sum.Deleted)
 	}
-	if n := fs.fakeSure.writeCount(); n != 0 {
-		t.Errorf("sure write calls = %d, want 0", n)
+	for _, u := range fs.txUpdates {
+		if u.id != "sure-standalone" {
+			t.Errorf("update targets %q, want sure-standalone", u.id)
+		}
 	}
 	// The standard stage keeps the stored state for the row.
 	kept, ok := st.entity(sourceActual, entityTransaction, "bank-1")

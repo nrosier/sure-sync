@@ -16,8 +16,9 @@ import (
 const entityTransaction = "transaction"
 
 // syncStandardTransactions reconciles standard transactions against Sure (SPEC
-// §4.3, §5). Only rows inside the sync window (inSyncWindow) are synced; rows
-// outside it are skipped and never deleted. Split parents, split children, and transfer
+// §4.3, §5). Only rows inside the sync window (inSyncWindow) are mapped
+// (windowExport), so a stored row that left the window is deleted like a removed
+// row: the starting valuation counts it now. Split parents, split children, and transfer
 // legs are deferred to a later stage and are never written here. A deletion
 // pass follows the create and update pass. Item errors are counted with
 // itemError and never stop the run.
@@ -70,7 +71,9 @@ func isStandardTransaction(t domain.Transaction) bool {
 // syncs as history, including rows on or before StartDate: Sure counts only
 // transactions dated after the latest valuation toward the balance, so these
 // rows do not change it. The valuation amount is always computed from every
-// row on or before StartDate, whatever the window.
+// row on or before StartDate, whatever the window. Actual rows outside the
+// window are not mapped at all (windowExport); Wealthfolio rows are mapped and
+// filtered per stage.
 func (rs *runState) inSyncWindow(date string) bool {
 	history := rs.historyStart()
 	if history >= rs.deps.StartDate {
