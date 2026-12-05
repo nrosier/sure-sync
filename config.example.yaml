@@ -1,7 +1,10 @@
 # Copy to config.yaml and set each Actual account id. Credentials stay in the environment, never in this file. Missing entries are an error, never a default.
 # Map each Actual account id to an existing Sure account UUID. sure-sync never creates accounts; a missing mapping is skipped and reported.
-# First day to sync. Each account starts from a reconciliation valuation at this date, set to its Actual balance then.
+# Anchor date. Each account gets one reconciliation valuation at this date, set to its Actual balance then (every transaction on or before it counts).
 start_date: 2026-12-01
+# Optional. First day whose transactions and Wealthfolio activities sync as history. Defaults to start_date; must be on or before it.
+# It never moves the anchor or changes its amount. Env override: HISTORY_START_DATE.
+# history_start_date: 2025-01-01
 account_map:
   "<actual-account-id>": "<sure-account-uuid>"
 actual_currency:

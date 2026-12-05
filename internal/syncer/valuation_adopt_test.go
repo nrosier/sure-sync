@@ -101,3 +101,12 @@ func TestValuationAdoptDryRunReadsOnly(t *testing.T) {
 		t.Fatalf("dry-run wrote: sure=%d state=%d", ls.fakeSure.writeCount(), ms.fakeStore.writeCount())
 	}
 }
+
+func TestShortIDKeepsEightChars(t *testing.T) {
+	if got := shortID("03fbdf6b-34ae-4f7d-8ced-885a831a6728"); got != "03fbdf6b" {
+		t.Fatalf("shortID = %q, want 03fbdf6b", got)
+	}
+	if got := shortID("acc-1"); got != "acc-1" {
+		t.Fatalf("shortID = %q, want acc-1", got)
+	}
+}

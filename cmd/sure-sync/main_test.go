@@ -503,3 +503,42 @@ func TestWiringDoesNotEchoToken(t *testing.T) {
 		t.Fatalf("wiring error %q echoes the token", err)
 	}
 }
+
+// The production reader exports the full Actual history, not from start_date
+// or history_start_date, so the starting valuation sums every row up to the
+// anchor (SPEC §4.1).
+func TestHelperReaderExportsFullHistory(t *testing.T) {
+	cfg := config.Config{StartDate: "2026-01-01", HistoryStartDate: "2025-01-01"}
+	r, err := helperReaderBuilder(t.TempDir(), cfg)
+	if err != nil {
+		t.Fatalf("helperReaderBuilder: %v", err)
+	}
+	hr, ok := r.(*actual.HelperReader)
+	if !ok {
+		t.Fatalf("reader is %T, want *actual.HelperReader", r)
+	}
+	if hr.StartDate != "1900-01-01" {
+		t.Fatalf("helper start = %q, want the full-history default 1900-01-01", hr.StartDate)
+	}
+}
+
+func TestWiringPassesHistoryStartDate(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Config{
+		StateDBPath:      filepath.Join(dir, "sync_state.db"),
+		StartDate:        "2026-01-01",
+		HistoryStartDate: "2025-01-01",
+	}
+	rb := func(string, config.Config) (syncer.Reader, error) { return fakeReader{}, nil }
+	sb := func(config.Config, bool) (syncer.Sure, error) { return fakeSure{}, nil }
+	stb := func(string, bool) (storeHandle, error) { return fakeStore{closed: new(bool)}, nil }
+
+	deps, closeStore, err := buildDeps(cfg, dir, false, rb, sb, stb)
+	if err != nil {
+		t.Fatalf("buildDeps: %v", err)
+	}
+	defer func() { _ = closeStore() }()
+	if deps.StartDate != "2026-01-01" || deps.HistoryStartDate != "2025-01-01" {
+		t.Fatalf("deps start=%q history=%q, want 2026-01-01 and 2025-01-01", deps.StartDate, deps.HistoryStartDate)
+	}
+}

@@ -410,3 +410,84 @@ wealthfolio_account_map:
 		t.Errorf("error %q echoes the WF_MCP_TOKEN value", err.Error())
 	}
 }
+
+// historyEnv is a minimal valid environment plus the given overrides.
+func historyEnv(extra map[string]string) func(string) string {
+	vars := map[string]string{
+		"SURE_BASE_URL": fakeBaseURL,
+		"SURE_API_KEY":  fakeKey,
+		"START_DATE":    "2026-01-01",
+	}
+	for k, v := range extra {
+		vars[k] = v
+	}
+	return fakeEnv(vars)
+}
+
+func TestLoad_HistoryStartDateDefaultsToStartDate(t *testing.T) {
+	cfg, err := Load("", historyEnv(nil))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.HistoryStartDate != "2026-01-01" {
+		t.Errorf("HistoryStartDate = %q, want start_date 2026-01-01", cfg.HistoryStartDate)
+	}
+}
+
+func TestLoad_HistoryStartDateFromYAML(t *testing.T) {
+	path := writeYAML(t, "start_date: 2026-01-01\nhistory_start_date: 2025-01-01\n")
+	cfg, err := Load(path, fakeEnv(map[string]string{"SURE_BASE_URL": fakeBaseURL, "SURE_API_KEY": fakeKey}))
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.HistoryStartDate != "2025-01-01" || cfg.StartDate != "2026-01-01" {
+		t.Errorf("history=%q start=%q, want 2025-01-01 and 2026-01-01", cfg.HistoryStartDate, cfg.StartDate)
+	}
+}
+
+func TestLoad_HistoryStartDateEqualToStartDateIsValid(t *testing.T) {
+	if _, err := Load("", historyEnv(map[string]string{"HISTORY_START_DATE": "2026-01-01"})); err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+}
+
+func TestLoad_HistoryStartDateAfterStartDateIsError(t *testing.T) {
+	_, err := Load("", historyEnv(map[string]string{"HISTORY_START_DATE": "2026-01-02"}))
+	if err == nil {
+		t.Fatal("Load returned nil error for history_start_date after start_date")
+	}
+	if !strings.Contains(err.Error(), "history_start_date") || !strings.Contains(err.Error(), "HISTORY_START_DATE") {
+		t.Errorf("error %q does not name the key", err)
+	}
+	if strings.Contains(err.Error(), "2026-01-02") {
+		t.Errorf("error %q echoes the value", err)
+	}
+}
+
+func TestLoad_HistoryStartDateMalformedIsError(t *testing.T) {
+	for _, v := range []string{"2025-1-1", "2025-02-30", "yesterday"} {
+		_, err := Load("", historyEnv(map[string]string{"HISTORY_START_DATE": v}))
+		if err == nil {
+			t.Fatalf("Load accepted history_start_date %q", v)
+		}
+		if !strings.Contains(err.Error(), "history_start_date") {
+			t.Errorf("error %q does not name history_start_date", err)
+		}
+	}
+}
+
+func TestLoad_HistoryStartDateEnvOverridesYAML(t *testing.T) {
+	path := writeYAML(t, "start_date: 2026-01-01\nhistory_start_date: 2025-06-01\n")
+	env := fakeEnv(map[string]string{
+		"SURE_BASE_URL":      fakeBaseURL,
+		"SURE_API_KEY":       fakeKey,
+		"HISTORY_START_DATE": "2025-01-01",
+	})
+	cfg, err := Load(path, env)
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.HistoryStartDate != "2025-01-01" {
+		t.Errorf("HistoryStartDate = %q, want env value 2025-01-01", cfg.HistoryStartDate)
+	}
+}

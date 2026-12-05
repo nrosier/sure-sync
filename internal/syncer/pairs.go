@@ -44,7 +44,7 @@ type mappedPair struct {
 
 // syncTransferPairs reconciles bank-to-bank transfer pairs against Sure (SPEC
 // §4.3, §5). A pair is two legs and is created, updated, and deleted as one
-// unit. Only pairs whose legs are both dated after StartDate and both in mapped
+// unit. Only pairs whose legs are both inside the sync window and both in mapped
 // accounts are synced; other pairs are skipped and counted. A stored pair whose
 // legs are no longer linked in the export is deleted. Item errors are counted
 // with itemError and never stop the run.
@@ -101,11 +101,10 @@ func collectTransferPairs(txs []domain.Transaction) ([]transferPair, map[string]
 	return pairs, counts
 }
 
-// eligiblePair reports whether both legs are dated after StartDate and both
+// eligiblePair reports whether both legs are inside the sync window and both
 // accounts are mapped. An ineligible pair is never created and never deleted.
 func eligiblePair(rs *runState, p transferPair) bool {
-	start := rs.deps.StartDate
-	if !afterStartDate(p.legA.Date, start) || !afterStartDate(p.legB.Date, start) {
+	if !rs.inSyncWindow(p.legA.Date) || !rs.inSyncWindow(p.legB.Date) {
 		return false
 	}
 	return !rs.accountSkipped(p.legA.AccountSourceID) && !rs.accountSkipped(p.legB.AccountSourceID)
