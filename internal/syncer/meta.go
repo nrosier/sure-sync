@@ -162,14 +162,14 @@ func syncTags(ctx context.Context, rs *runState) error {
 	return nil
 }
 
-// tagNamesInUse returns the distinct tag names of mapped transactions inside
-// the sync window. The first spelling seen wins. Rows of skipped accounts, and
-// rows outside the window, are ignored.
+// tagNamesInUse returns the distinct tag names of mapped transactions. The
+// first spelling seen wins. Rows of skipped accounts are ignored. Only rows
+// inside the sync window are mapped (windowExport), so older rows add no tags.
 func tagNamesInUse(rs *runState) []string {
 	var out []string
 	seen := make(map[string]bool)
 	for _, tx := range rs.transactions {
-		if rs.accountSkipped(tx.AccountSourceID) || !rs.inSyncWindow(tx.Date) {
+		if rs.accountSkipped(tx.AccountSourceID) {
 			continue
 		}
 		for _, name := range tx.TagNames {

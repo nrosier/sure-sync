@@ -40,11 +40,16 @@ const (
 	histOldAnchorA  = "0"
 )
 
+// histPayeeID names every history fixture row. Sure rejects a non-transfer
+// transaction with a blank name, and the name comes from the payee (PR #44).
+const histPayeeID = "hist-payee"
+
 func histRow(id, account string, cents int64, date string) actual.Transaction {
 	f := false
 	acc := account
+	payee := histPayeeID
 	return actual.Transaction{
-		ID: id, AccountID: &acc, Amount: cents, Date: date,
+		ID: id, AccountID: &acc, Amount: cents, Date: date, Payee: &payee,
 		IsParent: &f, IsChild: &f, Tombstone: &f,
 	}
 }
@@ -62,6 +67,7 @@ func histExport() actual.Export {
 			{ID: integActualAccountB, Name: name("Test Savings"), Closed: &f, OffBudget: &f},
 		},
 		Preferences: &actual.Preferences{DefaultCurrencyCode: "EUR"},
+		Payees:      []actual.Payee{{ID: histPayeeID, Name: name("History Payee")}},
 		Transactions: []actual.Transaction{
 			histRow(hist2024ID, integActualAccountA, 100000, "2024-06-01"),
 			histRow(hist2025ID, integActualAccountA, -4250, "2025-03-10"),
@@ -591,6 +597,64 @@ func TestHistoryWFTransferStraddling(t *testing.T) {
 	in := txByExternalSuffix(mock, "bank-in")
 	if in == nil || in.transferAccountID != "" {
 		t.Fatal("the in-window Actual row did not sync as a plain row")
+	}
+}
+
+// A Wealthfolio transfer on the history start has two Actual candidates of
+// the same amount: a closer one the day before (outside the window, 1 day
+// apart) and an in-window one 2 days later. The in-window candidate must win; the
+// pre-window row must never take the match.
+func TestHistoryWFTransferInWindowCandidateWins(t *testing.T) {
+	transfer := wealthfolio.Activity{
+		ID: "wf-t", AccountID: wfStr(integWFAccount), ActivityType: wfStr("TRANSFER_IN"), Status: wfStr("POSTED"),
+		Currency: wfStr("EUR"), Date: wfDate(histHistory), Amount: wfDec("250"),
+	}
+	export := histExport()
+	export.Transactions = append(export.Transactions,
+		histRow("bank-close", integActualAccountA, -25000, "2024-12-31"), // before history: 1 day away
+		histRow("bank-far", integActualAccountA, -25000, "2025-01-03"),   // inside the window: 2 days away
+	)
+	mock := integWFMock()
+	srv := httptest.NewServer(mock)
+	t.Cleanup(srv.Close)
+	client, err := sure.New(
+		config.Config{SureBaseURL: srv.URL, SureAPIKey: integAPIKey, RateLimitRPS: integRateLimitRPS},
+		sure.WithSleep(integNoSleep), sure.WithLimiterSleep(integNoSleep),
+	)
+	if err != nil {
+		t.Fatalf("build sure client: %v", err)
+	}
+	store, err := state.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	e := New(Deps{
+		Reader: &integReader{export: export}, Sure: client, Store: store,
+		AccountMap:       map[string]string{integActualAccountA: integSureAccountA, integActualAccountB: integSureAccountB},
+		ActualCurrency:   map[string]string{integActualAccountA: "EUR", integActualAccountB: "EUR"},
+		StartDate:        histStart,
+		HistoryStartDate: histHistory,
+		WFReader:         &fakeWFReader{rows: []wealthfolio.Activity{transfer}},
+		WFAccountMap:     map[string]string{integWFAccount: integSureInvest},
+		WFTransferMap:    map[string]string{integWFAccount: integActualAccountA},
+	})
+	sum, err := e.Run(context.Background(), false)
+	if err != nil || sum.Errors != 0 {
+		t.Fatalf("run: err=%v sum=%s", err, sum)
+	}
+	pairs, err := store.ListPairs(sourceWealthfolio, false)
+	if err != nil {
+		t.Fatalf("list pairs: %v", err)
+	}
+	if len(pairs) != 1 {
+		t.Fatalf("wealthfolio pairs = %d, want 1", len(pairs))
+	}
+	if pairs[0].LegASourceID != "bank-far" && pairs[0].LegBSourceID != "bank-far" {
+		t.Fatalf("pair legs = %s / %s, want the in-window bank-far", pairs[0].LegASourceID, pairs[0].LegBSourceID)
+	}
+	if txByExternalSuffix(mock, "bank-close") != nil {
+		t.Fatal("the pre-window Actual row reached Sure")
 	}
 }
 
