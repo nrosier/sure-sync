@@ -3,9 +3,13 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -349,22 +353,294 @@ func TestHistoryAnchorPatchedOnceThenStable(t *testing.T) {
 	_ = anchorFor(t, mock, integSureAccountB)
 }
 
-// Dry-run with the history window and a changed anchor sends no write and
-// stores nothing.
+// sha256File hashes a file, so a test can prove it was not written.
+func sha256File(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", filepath.Base(path), err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Dry-run starts from a non-empty state that holds an anchor needing a PATCH
+// (created at 0 by the old export) and history rows not yet synced. It counts
+// the planned PATCH and creates, but sends no mutating request and leaves the
+// state file byte-for-byte unchanged.
 func TestHistoryDryRunWritesNothing(t *testing.T) {
 	mock := integWFMock()
 	dbPath := filepath.Join(t.TempDir(), "state.db")
-	h := newHistHarness(t, mock, dbPath, histExport(), histHistory, true, true)
-	sum := h.run(true)
-	if !sum.DryRun || sum.Created == 0 {
-		t.Fatalf("dry-run summary %s, want planned creates", sum)
+	seed := newHistHarness(t, mock, dbPath, exportFrom(histExport(), histStart), histStart, false, false)
+	seed.run(false)
+	if a := anchorFor(t, mock, integSureAccountA); !a.IsZero() {
+		t.Fatalf("seed anchor = %s, want 0", a)
+	}
+	mock.takeMutations()
+	if err := seed.store.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+	before := sha256File(t, dbPath)
+	entities := integRowCount(t, dbPath, "sync_entities")
+	runs := integRowCount(t, dbPath, "sync_runs")
+
+	// The client is NOT in dry-run mode, so any write the engine sends in
+	// dry-run reaches the mock and fails the test. This checks the engine's own
+	// guard, not the client's.
+	srv := httptest.NewServer(mock)
+	t.Cleanup(srv.Close)
+	client, err := sure.New(
+		config.Config{SureBaseURL: srv.URL, SureAPIKey: integAPIKey, RateLimitRPS: integRateLimitRPS},
+		sure.WithSleep(integNoSleep), sure.WithLimiterSleep(integNoSleep),
+	)
+	if err != nil {
+		t.Fatalf("build sure client: %v", err)
+	}
+	ro, err := state.OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("open read-only store: %v", err)
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+	logs := captureLogs(t)
+	e := New(Deps{
+		Reader: &integReader{export: histExport()}, Sure: client, Store: ro,
+		AccountMap:       map[string]string{integActualAccountA: integSureAccountA, integActualAccountB: integSureAccountB},
+		ActualCurrency:   map[string]string{integActualAccountA: "EUR", integActualAccountB: "EUR"},
+		StartDate:        histStart,
+		HistoryStartDate: histHistory,
+		WFReader:         &fakeWFReader{rows: histWFRows()},
+		WFAccountMap:     map[string]string{integWFAccount: integSureInvest},
+	})
+	sum, err := e.Run(context.Background(), true)
+	if err != nil {
+		t.Fatalf("dry-run: %v", err)
+	}
+	if !sum.DryRun || sum.Updated != 1 || sum.Created == 0 || sum.Errors != 0 {
+		t.Fatalf("dry-run summary %s, want 1 planned anchor update and planned creates", sum)
+	}
+	if !strings.Contains(logs.String(), "old_amount=0 new_amount="+histAnchorA) {
+		t.Fatalf("dry-run did not log the planned anchor change:\n%s", logs.String())
 	}
 	if n := len(mock.takeMutations()); n != 0 {
 		t.Fatalf("dry-run sent %d mutating requests, want 0", n)
 	}
-	for _, table := range []string{"sync_entities", "sync_pairs", "sync_runs"} {
-		if n := integRowCount(t, dbPath, table); n != 0 {
-			t.Fatalf("dry-run wrote %d rows to %s, want 0", n, table)
+	if a := anchorFor(t, mock, integSureAccountA); !a.IsZero() {
+		t.Fatalf("dry-run changed the Sure anchor to %s", a)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatalf("close read-only store: %v", err)
+	}
+	if after := sha256File(t, dbPath); after != before {
+		t.Fatal("dry-run changed the state file")
+	}
+	if integRowCount(t, dbPath, "sync_entities") != entities || integRowCount(t, dbPath, "sync_runs") != runs {
+		t.Fatal("dry-run changed the state row counts")
+	}
+}
+
+// F1: a row synced after start_date and then re-dated in Actual to on or
+// before start_date is now counted in the anchor, so its Sure copy is deleted
+// (case D). A second run sends nothing.
+func TestHistoryRowRedatedBeforeStartIsDeleted(t *testing.T) {
+	for _, history := range []string{histStart, histHistory} {
+		mock := integWFMock()
+		h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), histExport(), history, false, false)
+		h.run(false)
+		mock.takeMutations()
+		sureID := h.sureIDFor(hist2026ID)
+
+		// Re-date to start_date (history = start) or before history (2024).
+		redated := "2026-01-01"
+		if history == histHistory {
+			redated = "2024-12-31"
 		}
+		idx := h.reader.indexOf(t, hist2026ID)
+		txs := append([]actual.Transaction(nil), h.reader.export.Transactions...)
+		txs[idx].Date = redated
+		h.reader.export.Transactions = txs
+
+		sum := h.run(false)
+		muts := mock.takeMutations()
+		if countMutations(muts, http.MethodDelete, "/api/v1/transactions/"+sureID) != 1 || sum.Deleted != 1 {
+			t.Fatalf("history %q: re-dated row not deleted once: %s", history, sum)
+		}
+		if a := anchorFor(t, mock, integSureAccountA); !a.Equal(decimal.RequireFromString("1007.5")) {
+			t.Fatalf("history %q: anchor = %s, want 1007.5 (now includes the re-dated row)", history, a)
+		}
+		if n := len(h.mock.takeMutations()); n != 0 {
+			t.Fatalf("history %q: stray mutations", history)
+		}
+		if n := len(func() []integMutation { h.run(false); return mock.takeMutations() }()); n != 0 {
+			t.Fatalf("history %q: second run sent %d mutating requests, want 0", history, n)
+		}
+	}
+}
+
+// histTransfer returns two linked transfer legs between accounts A and B.
+func histTransfer(idA, dateA, idB, dateB string, cents int64) (actual.Transaction, actual.Transaction) {
+	a := histRow(idA, integActualAccountA, -cents, dateA)
+	b := histRow(idB, integActualAccountB, cents, dateB)
+	a.TransferID, b.TransferID = &idB, &idA
+	return a, b
+}
+
+func txByExternalSuffix(m *integSureMock, sourceID string) *integTx {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.txs {
+		if strings.HasSuffix(t.externalID, sourceID) {
+			return t
+		}
+	}
+	return nil
+}
+
+// F2: a bank-to-bank pair with one leg outside the window and one inside
+// syncs the inside leg as a plain unlinked row (as when the export started at
+// start_date), and the outside leg not at all. A pair inside the window links
+// both legs (F3c).
+func TestHistoryTransferPairStraddlingAndInside(t *testing.T) {
+	export := histExport()
+	outA, inB := histTransfer("tr-out-a", "2024-12-30", "tr-in-b", "2025-01-02", 7000)
+	inA, inB2 := histTransfer("tr-both-a", "2025-05-05", "tr-both-b", "2025-05-05", 3000)
+	export.Transactions = append(export.Transactions, outA, inB, inA, inB2)
+
+	mock := integWFMock()
+	h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), export, histHistory, false, false)
+	h.run(false)
+
+	if txByExternalSuffix(mock, "tr-out-a") != nil {
+		t.Fatal("the pre-window leg was synced")
+	}
+	in := txByExternalSuffix(mock, "tr-in-b")
+	if in == nil {
+		t.Fatal("the in-window leg of a straddling pair was not synced")
+	}
+	if in.transferAccountID != "" || in.accountID != integSureAccountB || !in.amount.Equal(decimal.RequireFromString("70")) {
+		t.Fatalf("straddling leg = %+v, want a plain unlinked 70.00 row on account B", *in)
+	}
+	pairs, err := h.store.ListPairs(sourceActual, false)
+	if err != nil {
+		t.Fatalf("list pairs: %v", err)
+	}
+	if len(pairs) != 1 || (pairs[0].LegASourceID != "tr-both-a" && pairs[0].LegBSourceID != "tr-both-a") {
+		t.Fatalf("pairs = %+v, want only the in-window pair", pairs)
+	}
+	a, b := txByExternalSuffix(mock, "tr-both-a"), txByExternalSuffix(mock, "tr-both-b")
+	if a == nil || b == nil || a.transferAccountID != integSureAccountB || b.transferAccountID != integSureAccountA {
+		t.Fatal("the in-window pair is not two legs linked to each other")
+	}
+	mock.takeMutations()
+	h.run(false)
+	if n := len(mock.takeMutations()); n != 0 {
+		t.Fatalf("second run sent %d mutating requests, want 0", n)
+	}
+}
+
+// F2 (Wealthfolio): a Wealthfolio transfer inside the window whose only Actual
+// match is before the window is not matched to it, so no pair is created and
+// the pre-window row is not synced. The reverse (the Wealthfolio leg before
+// the window, the Actual leg inside) leaves the Actual row as a plain row.
+func TestHistoryWFTransferStraddling(t *testing.T) {
+	transfer := func(id, date, amount string) wealthfolio.Activity {
+		return wealthfolio.Activity{
+			ID: id, AccountID: wfStr(integWFAccount), ActivityType: wfStr("TRANSFER_IN"), Status: wfStr("POSTED"),
+			Currency: wfStr("EUR"), Date: wfDate(date), Amount: wfDec(amount),
+		}
+	}
+	export := histExport()
+	export.Transactions = append(export.Transactions,
+		histRow("bank-pre", integActualAccountA, -20000, "2024-12-31"), // matches wf-in (1 day apart)
+		histRow("bank-in", integActualAccountA, -30000, "2025-01-01"),  // matches wf-pre (1 day apart)
+	)
+	mock := integWFMock()
+	srv := httptest.NewServer(mock)
+	t.Cleanup(srv.Close)
+	client, err := sure.New(
+		config.Config{SureBaseURL: srv.URL, SureAPIKey: integAPIKey, RateLimitRPS: integRateLimitRPS},
+		sure.WithSleep(integNoSleep), sure.WithLimiterSleep(integNoSleep),
+	)
+	if err != nil {
+		t.Fatalf("build sure client: %v", err)
+	}
+	store, err := state.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	e := New(Deps{
+		Reader: &integReader{export: export}, Sure: client, Store: store,
+		AccountMap:       map[string]string{integActualAccountA: integSureAccountA, integActualAccountB: integSureAccountB},
+		ActualCurrency:   map[string]string{integActualAccountA: "EUR", integActualAccountB: "EUR"},
+		StartDate:        histStart,
+		HistoryStartDate: histHistory,
+		WFReader:         &fakeWFReader{rows: []wealthfolio.Activity{transfer("wf-in", "2025-01-01", "200"), transfer("wf-pre", "2024-12-31", "300")}},
+		WFAccountMap:     map[string]string{integWFAccount: integSureInvest},
+		WFTransferMap:    map[string]string{integWFAccount: integActualAccountA},
+	})
+	sum, err := e.Run(context.Background(), false)
+	if err != nil || sum.Errors != 0 {
+		t.Fatalf("run: err=%v sum=%s", err, sum)
+	}
+	if pairs, _ := store.ListPairs(sourceWealthfolio, false); len(pairs) != 0 {
+		t.Fatalf("wealthfolio pairs = %+v, want none", pairs)
+	}
+	if txByExternalSuffix(mock, "bank-pre") != nil {
+		t.Fatal("the pre-window Actual row was synced")
+	}
+	in := txByExternalSuffix(mock, "bank-in")
+	if in == nil || in.transferAccountID != "" {
+		t.Fatal("the in-window Actual row did not sync as a plain row")
+	}
+}
+
+// F3a: tags only from rows inside the window are created.
+func TestHistoryTagsOnlyFromWindow(t *testing.T) {
+	export := histExport()
+	old := histRow("tag-old", integActualAccountA, -100, "2024-05-05")
+	old.Notes = wfStr("#OldTag")
+	cur := histRow("tag-new", integActualAccountA, -100, "2025-05-05")
+	cur.Notes = wfStr("#NewTag")
+	export.Transactions = append(export.Transactions, old, cur)
+	mock := integWFMock()
+	h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), export, histHistory, false, false)
+	h.run(false)
+	names := map[string]bool{}
+	mock.mu.Lock()
+	for _, tg := range mock.tags {
+		names[tg.Name] = true
+	}
+	mock.mu.Unlock()
+	if names["OldTag"] || !names["NewTag"] {
+		t.Fatalf("tags = %v, want NewTag only", names)
+	}
+}
+
+// F3b: a split parent inside the window syncs; one before the window does not.
+func TestHistorySplitParentWindow(t *testing.T) {
+	split := func(id, date string) actual.Transaction {
+		p := histRow(id, integActualAccountA, -1000, date)
+		tr := true
+		p.IsParent = &tr
+		for i, c := range []int64{-600, -400} {
+			k := histRow(fmt.Sprintf("%s-k%d", id, i), integActualAccountA, c, date)
+			k.IsChild, k.ParentID = &tr, &p.ID
+			p.Subtransactions = append(p.Subtransactions, k)
+		}
+		return p
+	}
+	export := histExport()
+	export.Transactions = append(export.Transactions, split("split-old", "2024-08-08"), split("split-new", "2025-08-08"))
+	mock := integWFMock()
+	h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), export, histHistory, false, false)
+	h.run(false)
+	if _, found, _ := h.store.GetEntity(sourceActual, entitySplit, "split-new"); !found {
+		t.Fatal("the in-window split parent was not synced")
+	}
+	if _, found, _ := h.store.GetEntity(sourceActual, entitySplit, "split-old"); found {
+		t.Fatal("the pre-window split parent was synced")
+	}
+	if txByExternalSuffix(mock, "split-old") != nil {
+		t.Fatal("the pre-window split parent reached Sure")
 	}
 }
