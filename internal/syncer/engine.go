@@ -82,8 +82,14 @@ type Deps struct {
 	// or names (SPEC §7.4).
 	ExcludeAccounts   []string
 	ExcludeCategories []string
-	// StartDate is the first day to sync, YYYY-MM-DD (SPEC §7.7).
+	// StartDate is the anchor date, YYYY-MM-DD: each account's starting
+	// valuation is dated here and set to the Actual balance on this day (SPEC
+	// §4.1, §7.7).
 	StartDate string
+	// HistoryStartDate is the first day whose transactions and Wealthfolio
+	// activities sync, YYYY-MM-DD. Empty selects StartDate. It never changes
+	// the anchor date or amount. See inSyncWindow.
+	HistoryStartDate string
 
 	// WFReader reads Wealthfolio activities. A nil WFReader disables the
 	// Wealthfolio stage.
@@ -320,7 +326,14 @@ func (e *Engine) mapDomain(rs *runState) error {
 	if err != nil {
 		return err
 	}
-	txs, err := actual.MapTransactions(rs.export, f)
+	// Only rows dated on or after the history start become domain rows: the
+	// same rows the export held when it started at that date. The full export
+	// stays in rs.export for the starting balance (valuation.go), which sums
+	// every row on or before StartDate. This set decides transfer linkage and
+	// which stored pairs are gone, so a leg dated on StartDate still links and
+	// is never deleted by the pair path. Which rows sync is decided per stage
+	// by inSyncWindow, which also leaves out StartDate itself by default.
+	txs, err := actual.MapTransactions(mappedExport(rs), f)
 	if err != nil {
 		return err
 	}
@@ -329,6 +342,22 @@ func (e *Engine) mapDomain(rs *runState) error {
 	rs.transactions = txs.Transactions
 	rs.txStats = txs.Stats
 	return nil
+}
+
+// mappedExport returns rs.export with only the top-level rows dated on or
+// after the history start, inclusive (split children stay with their parent).
+// This is what the helper exported when it was run from that date. A row whose
+// date is not a valid YYYY-MM-DD is kept, so MapTransactions still rejects it.
+func mappedExport(rs *runState) actual.Export {
+	from := rs.historyStart()
+	out := rs.export
+	out.Transactions = make([]actual.Transaction, 0, len(rs.export.Transactions))
+	for _, tx := range rs.export.Transactions {
+		if _, err := time.Parse(isoDate, tx.Date); err != nil || tx.Date >= from {
+			out.Transactions = append(out.Transactions, tx)
+		}
+	}
+	return out
 }
 
 // resolveAccounts reads the Sure lists, then resolves each mapped Actual

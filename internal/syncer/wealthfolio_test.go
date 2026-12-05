@@ -608,17 +608,18 @@ func TestWF_StandardStageSkipsMatchedActualRow(t *testing.T) {
 	}
 }
 
-// TestWF_IneligibleMatchedActualStaysInStandardStage covers a standard Actual row
-// that matches a Wealthfolio transfer but is not an eligible pair leg. Its date
-// is on start_date, so the pair is not synced and matchedActual is not set. The
-// row must stay with the standard stage: its stored state is kept, it is never
-// deleted, and the Wealthfolio stage creates no pair for it.
-func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
+// TestWF_PreWindowActualRowCannotTakeMatch: the Wealthfolio leg is inside the
+// window but its only Actual match is on start_date (outside the window). That
+// row cannot create a pair: pass 1 never offers it, and a pass-2 match only
+// keeps an existing pair, of which there is none. The transfer is counted as
+// skipped. The row is in the starting valuation, so its earlier standalone
+// copy is deleted by the standard stage (case D), never by the Wealthfolio
+// stage.
+func TestWF_PreWindowActualRowCannotTakeMatch(t *testing.T) {
 	st := newWFStore()
 	// The bank row was synced earlier as a standalone transaction.
 	_ = st.UpsertEntity(state.Entity{Source: sourceActual, EntityType: entityTransaction, SourceID: "bank-1", SureID: "sure-standalone", PayloadHash: "h"})
 	fs := newWFSure()
-	// On start_date: not after it, so the pair leg is ineligible.
 	bank := txRow("bank-1", "acc-bank", -50000, testStart)
 	deps := wfDeps(fs, st, wfExport(bank), wfTransfer("t-1", "wf-inv", "TRANSFER_IN", "2026-12-03", "500"))
 	e := New(deps)
@@ -630,10 +631,45 @@ func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// The Wealthfolio pair must not be created for the ineligible row.
 	if len(fs.txCreates) != 0 {
-		t.Errorf("creates = %+v, want none (no pair, and the row is on start_date)", fs.txCreates)
+		t.Errorf("creates = %+v, want none", fs.txCreates)
+	}
+	if _, ok, _ := st.GetPair(sourceWealthfolio, "t-1"); ok {
+		t.Error("wealthfolio pair stored with a pre-window Actual leg")
+	}
+	if sum.Skipped != 1 {
+		t.Errorf("skipped = %d, want 1 (transfer matched in pass 2 only)", sum.Skipped)
+	}
+	if len(fs.txDeletes) != 1 || fs.txDeletes[0] != "sure-standalone" || sum.Deleted != 1 {
+		t.Errorf("deletes = %v deleted=%d, want the stale standalone copy deleted once", fs.txDeletes, sum.Deleted)
+	}
+}
+
+// A matched pair whose Wealthfolio leg is outside the window (on start_date)
+// and whose Actual leg is inside it is ineligible: no pair is created, and the
+// Actual row stays with the standard stage, which keeps its stored copy.
+func TestWF_IneligibleMatchedActualStaysInStandardStage(t *testing.T) {
+	st := newWFStore()
+	fs := newWFSure()
+	bank := txRow("bank-1", "acc-bank", -50000, "2026-12-02")
+	// The bank row was synced earlier as a standalone transaction, with the
+	// real hash of its current payload, so the standard stage has nothing to do.
+	_ = st.UpsertEntity(state.Entity{Source: sourceActual, EntityType: entityTransaction, SourceID: "bank-1", SureID: "sure-standalone",
+		PayloadHash: standaloneHash(t, bank)})
+	deps := wfDeps(fs, st, wfExport(bank), wfTransfer("t-1", "wf-inv", "TRANSFER_IN", testStart, "500"))
+	e := New(deps)
+	withStages(e,
+		stage{name: "transactions", run: syncStandardTransactions},
+		stage{name: "wealthfolio", run: syncWealthfolioActivities},
+	)
+	sum, err := e.Run(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The Wealthfolio pair must not be created for the ineligible match.
+	if len(fs.txCreates) != 0 {
+		t.Errorf("creates = %+v, want none (no pair, and the row is already stored)", fs.txCreates)
 	}
 	if _, ok, _ := st.GetPair(sourceWealthfolio, "t-1"); ok {
 		t.Error("wealthfolio pair stored for an ineligible matched row")
@@ -708,4 +744,59 @@ func TestWF_NilReaderDisablesStage(t *testing.T) {
 	if n := fs.fakeSure.writeCount(); n != 0 {
 		t.Errorf("sure writes = %d, want 0 (stage disabled)", n)
 	}
+}
+
+// A matched transfer inside the wider history window (both legs in 2025)
+// syncs as one pair when history_start_date is 2025-01-01, and is skipped when
+// history equals start_date. A pair whose Actual leg is before history is
+// skipped in both cases.
+func TestWF_MatchedPairInsideHistoryWindow(t *testing.T) {
+	for _, c := range []struct {
+		history string
+		want    int
+	}{{"", 0}, {"2025-01-01", 2}} {
+		st := newWFStore()
+		fs := newWFSure()
+		bank := txRow("bank-1", "acc-bank", -50000, "2025-07-29")
+		old := txRow("bank-old", "acc-bank", -30000, "2024-12-31")
+		deps := wfDeps(fs, st, wfExport(bank, old),
+			wfTransfer("t-1", "wf-inv", "TRANSFER_IN", "2025-07-30", "500"),
+			wfTransfer("t-old", "wf-inv", "TRANSFER_IN", "2025-01-01", "300"),
+		)
+		deps.HistoryStartDate = c.history
+		runWF(t, deps, false)
+		if len(fs.txCreates) != c.want {
+			t.Fatalf("history %q: creates = %d, want %d", c.history, len(fs.txCreates), c.want)
+		}
+		_, ok, _ := st.GetPair(sourceWealthfolio, "t-1")
+		if ok != (c.want == 2) {
+			t.Fatalf("history %q: pair stored = %v", c.history, ok)
+		}
+		if _, ok, _ := st.GetPair(sourceWealthfolio, "t-old"); ok {
+			t.Fatalf("history %q: pair with a pre-history Actual leg was stored", c.history)
+		}
+	}
+}
+
+// standaloneHash is the payload hash the standard stage computes for row on the
+// wfExport bank account, so a test can store it as already synced.
+func standaloneHash(t *testing.T, row actual.Transaction) string {
+	t.Helper()
+	res, err := actual.MapTransactions(wfExport(row), actual.Filters{})
+	if err != nil || len(res.Transactions) != 1 {
+		t.Fatalf("map row: err=%v n=%d", err, len(res.Transactions))
+	}
+	tx := res.Transactions[0]
+	tx.Currency = "EUR"
+	req, err := sure.MapTransaction(tx, sure.Resolver{
+		Accounts: map[string]string{"acc-bank": "sure-bank"}, Categories: map[string]string{}, Tags: map[string]string{},
+	})
+	if err != nil {
+		t.Fatalf("map request: %v", err)
+	}
+	h, err := sure.Hash(req)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	return h
 }
