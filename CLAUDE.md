@@ -61,7 +61,7 @@ go.mod exists. Commands:
 - Every transaction and trade sends an explicit `currency`; sure-sync never converts and never relies on Sure's default (SPEC §4.5).
 - Accounts are never created by sure-sync; they must be mapped in account_map to an existing Sure account (SPEC §4.1, B2).
 - `actual_currency` is an override over the budget default currency (`getPreferences`); a missing value with no default is an error (SPEC §3.1).
-- start_date is required; starting balances come from the export, not the API (SPEC §5, E2, E3).
+- start_date is required and is the anchor date; starting balances come from the full export, not the API. history_start_date (default start_date) governs which transactions and activities sync and never changes the anchor (SPEC §4.1, §7.7, E2, E3).
 - Wealthfolio symbols go to Sure as ticker (not manual_ticker); transfers sync only as matched two-leg pairs (SPEC §3.2, W2, W3).
 - Only POSTED Wealthfolio activities sync; interest and dividends use gross (amount + tax) (SPEC §3.2, §4.4, WF-D4, WF-D5).
 

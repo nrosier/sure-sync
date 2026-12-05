@@ -16,8 +16,9 @@ import (
 const entityTransaction = "transaction"
 
 // syncStandardTransactions reconciles standard transactions against Sure (SPEC
-// §4.3, §5). Only rows dated after StartDate are synced; rows on or before it
-// are skipped and never deleted. Split parents, split children, and transfer
+// §4.3, §5). Only rows inside the sync window (inSyncWindow) are synced. A
+// stored standard row outside the window is deleted like a removed row (case
+// D), because the starting valuation counts it now. Split parents, split children, and transfer
 // legs are deferred to a later stage and are never written here. A deletion
 // pass follows the create and update pass. Item errors are counted with
 // itemError and never stop the run.
@@ -28,15 +29,23 @@ func syncStandardTransactions(ctx context.Context, rs *runState) error {
 	// deferred rows. A stored row whose id is present is never deleted.
 	// A row matched to a Wealthfolio transfer is left out of present, so an
 	// earlier standalone copy of it is deleted: the matched pair now carries it.
+	// A standard row outside the window (for example on StartDate) is left out
+	// too: the starting valuation counts it, so a synced copy would count it
+	// twice. Split parents and transfer legs stay present; their own stages
+	// decide.
 	present := make(map[string]bool, len(rs.transactions))
 	for _, t := range rs.transactions {
-		if !rs.wf.matchedActual[t.SourceID] {
-			present[t.SourceID] = true
+		if rs.wf.matchedActual[t.SourceID] {
+			continue
 		}
+		if isStandardTransaction(t) && !rs.inSyncWindow(t.Date) {
+			continue
+		}
+		present[t.SourceID] = true
 	}
 
 	for _, t := range rs.transactions {
-		if !isStandardTransaction(t) || !afterStartDate(t.Date, rs.deps.StartDate) {
+		if !isStandardTransaction(t) || !rs.inSyncWindow(t.Date) {
 			continue
 		}
 		// The Wealthfolio stage syncs this row as one leg of a matched pair, so
@@ -63,10 +72,30 @@ func isStandardTransaction(t domain.Transaction) bool {
 	return !t.IsSplitParent && t.ParentSourceID == "" && t.TransferPairID == ""
 }
 
-// afterStartDate reports whether a YYYY-MM-DD date is strictly after start. The
-// start date itself is covered by the starting-balance valuation.
-func afterStartDate(date, start string) bool {
-	return date > start
+// inSyncWindow reports whether a row dated date (YYYY-MM-DD) is synced. When
+// HistoryStartDate is unset or equal to StartDate, only rows strictly after
+// StartDate sync, because the start date itself is covered by the starting
+// valuation. When HistoryStartDate is earlier, every row dated on or after it
+// syncs as history, including rows on or before StartDate: Sure counts only
+// transactions dated after the latest valuation toward the balance, so these
+// rows do not change it. The valuation amount is always computed from every
+// row on or before StartDate, whatever the window. Actual rows before the
+// history start are not mapped at all (mappedExport); rows on StartDate (by
+// default) and Wealthfolio rows are mapped and filtered per stage.
+func (rs *runState) inSyncWindow(date string) bool {
+	history := rs.historyStart()
+	if history >= rs.deps.StartDate {
+		return date > rs.deps.StartDate
+	}
+	return date >= history
+}
+
+// historyStart is HistoryStartDate, or StartDate when it is unset.
+func (rs *runState) historyStart() string {
+	if rs.deps.HistoryStartDate == "" {
+		return rs.deps.StartDate
+	}
+	return rs.deps.HistoryStartDate
 }
 
 // accountCurrencies maps each Actual account id to its currency. The Actual

@@ -163,7 +163,9 @@ func syncTags(ctx context.Context, rs *runState) error {
 }
 
 // tagNamesInUse returns the distinct tag names of mapped transactions. The
-// first spelling seen wins. Rows of skipped accounts are ignored.
+// first spelling seen wins. Rows of skipped accounts are ignored. Only rows on
+// or after the history start are mapped (mappedExport), so older rows add no
+// tags.
 func tagNamesInUse(rs *runState) []string {
 	var out []string
 	seen := make(map[string]bool)
