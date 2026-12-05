@@ -608,16 +608,13 @@ func TestWF_StandardStageSkipsMatchedActualRow(t *testing.T) {
 	}
 }
 
-// TestWF_IneligibleMatchedActualStaysInStandardStage covers a standard Actual row
-// that matches a Wealthfolio transfer but is not an eligible pair leg. Its date
-// is on start_date, so the pair is not synced and matchedActual is not set. The
-// row must stay with the standard stage: its stored state is kept, it is never
-// deleted, and the Wealthfolio stage creates no pair for it.
-// The Wealthfolio leg is inside the window but its only Actual match is on
-// start_date (outside the window). The pre-window row cannot take the match,
-// so no pair is created and the transfer is counted unmatched. The row is in
-// the starting valuation, so its earlier standalone copy is deleted by the
-// standard stage (case D), never by the Wealthfolio stage.
+// TestWF_PreWindowActualRowCannotTakeMatch: the Wealthfolio leg is inside the
+// window but its only Actual match is on start_date (outside the window). That
+// row cannot create a pair: pass 1 never offers it, and a pass-2 match only
+// keeps an existing pair, of which there is none. The transfer is counted as
+// skipped. The row is in the starting valuation, so its earlier standalone
+// copy is deleted by the standard stage (case D), never by the Wealthfolio
+// stage.
 func TestWF_PreWindowActualRowCannotTakeMatch(t *testing.T) {
 	st := newWFStore()
 	// The bank row was synced earlier as a standalone transaction.
@@ -641,7 +638,7 @@ func TestWF_PreWindowActualRowCannotTakeMatch(t *testing.T) {
 		t.Error("wealthfolio pair stored with a pre-window Actual leg")
 	}
 	if sum.Skipped != 1 {
-		t.Errorf("skipped = %d, want 1 (unmatched transfer)", sum.Skipped)
+		t.Errorf("skipped = %d, want 1 (transfer matched in pass 2 only)", sum.Skipped)
 	}
 	if len(fs.txDeletes) != 1 || fs.txDeletes[0] != "sure-standalone" || sum.Deleted != 1 {
 		t.Errorf("deletes = %v deleted=%d, want the stale standalone copy deleted once", fs.txDeletes, sum.Deleted)

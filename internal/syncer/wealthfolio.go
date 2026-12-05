@@ -73,9 +73,13 @@ type wfState struct {
 
 	// pairs are the matched transfers whose legs are both eligible to sync.
 	pairs []transferPair
-	// matchedIDs holds the Wealthfolio activity id of every matched transfer,
-	// eligible or not. A stored pair whose id is here is not gone.
+	// matchedIDs holds the Wealthfolio activity id of every pass-1 matched
+	// transfer, eligible or not. A stored pair whose id is here is not gone.
 	matchedIDs map[string]bool
+	// keepLegs maps the Wealthfolio id of a pass-2 match to the Actual row it
+	// matched. A stored pair is kept on it only when the pair's stored bank leg
+	// (LegBSourceID) is that same row.
+	keepLegs map[string]string
 	// matchedActual holds the Actual source ids carried by an eligible matched
 	// pair. The standard transactions stage skips them.
 	matchedActual map[string]bool
@@ -155,23 +159,28 @@ func resolveWFAccounts(rs *runState) error {
 // matchWFTransfers pairs each Wealthfolio transfer with its Actual bank side.
 // Only standard Actual rows are candidates. Matching runs in two passes:
 //
-//   - Pass 1 offers only Actual rows inside the sync window (inSyncWindow), so
-//     an in-window row always wins over a row outside it (for example one on
-//     StartDate by default, which the starting valuation counts).
-//   - Pass 2 offers the transfers still unmatched after pass 1 the remaining
-//     mapped rows (on or after the history start, inclusive: mappedExport).
-//     A pass-2 match only marks the transfer as matched (matchedIDs), so a
-//     stored pair whose Actual leg moved onto StartDate is kept, as it was
-//     when the export started at StartDate. It never creates or updates a
-//     pair, and its Actual row is not claimed (matchedActual), so the standard
-//     stage handles that row as before.
+//   - Pass 1: only transfers whose own date is inside the sync window
+//     (inSyncWindow) take part, and they are offered only Actual rows inside
+//     the window. An in-window row is never taken by a transfer that cannot
+//     sync, and always wins over a row outside the window (for example one on
+//     StartDate by default, which the starting valuation counts). Pass 1 is the
+//     only pass that creates or updates a pair.
+//   - Pass 2: every transfer left unmatched (including all transfers outside
+//     the window) is offered the Actual rows pass 1 did not take, from the
+//     mapped set (on or after the history start, inclusive: mappedExport). A
+//     pass-2 match only records which Actual row it matched (keepLegs). It
+//     keeps a stored pair only when that pair's stored bank leg is this same
+//     row (syncWFPairs), as when a pair's Actual leg is re-dated onto
+//     StartDate. It never creates or updates a pair and does not claim the
+//     Actual row (matchedActual), so the standard stage handles that row.
 //
-// A pass-1 match is synced only when the Wealthfolio leg is inside the sync
-// window and both accounts are mapped; otherwise it is counted as skipped and
-// its Actual row stays with the standard stage. An unmatched transfer is
-// counted as skipped and never synced.
+// A pass-1 match is synced only when both legs are inside the sync window and
+// both accounts are mapped; otherwise it is counted as skipped and its Actual
+// row stays with the standard stage. An unmatched transfer is counted as
+// skipped and never synced.
 func matchWFTransfers(rs *runState) error {
 	rs.wf.matchedIDs = map[string]bool{}
+	rs.wf.keepLegs = map[string]string{}
 	rs.wf.matchedActual = map[string]bool{}
 	if len(rs.wf.mapped.Transfers) == 0 {
 		return nil
@@ -187,21 +196,39 @@ func matchWFTransfers(rs *runState) error {
 			outside = append(outside, t)
 		}
 	}
-	matches, _, err := wealthfolio.MatchTransfers(rs.wf.mapped.Transfers, inWindow, rs.deps.WFTransferMap)
+	var pass1, rest []domain.Transaction
+	for _, w := range rs.wf.mapped.Transfers {
+		if rs.inSyncWindow(w.Date) {
+			pass1 = append(pass1, w)
+		} else {
+			rest = append(rest, w)
+		}
+	}
+	matches, _, err := wealthfolio.MatchTransfers(pass1, inWindow, rs.deps.WFTransferMap)
 	if err != nil {
 		return err
 	}
 	matched := make(map[string]bool, len(matches))
+	taken := make(map[string]bool, len(matches))
 	for _, m := range matches {
 		matched[m.WF.SourceID] = true
+		taken[m.Actual.SourceID] = true
 	}
-	var rest []domain.Transaction
-	for _, w := range rs.wf.mapped.Transfers {
+	for _, w := range pass1 {
 		if !matched[w.SourceID] {
 			rest = append(rest, w)
 		}
 	}
-	keepOnly, unmatched, err := wealthfolio.MatchTransfers(rest, outside, rs.deps.WFTransferMap)
+	// Pass 2 sees the in-window rows pass 1 left free and the rows outside
+	// the window.
+	var remaining []domain.Transaction
+	for _, t := range inWindow {
+		if !taken[t.SourceID] {
+			remaining = append(remaining, t)
+		}
+	}
+	remaining = append(remaining, outside...)
+	keepOnly, unmatched, err := wealthfolio.MatchTransfers(rest, remaining, rs.deps.WFTransferMap)
 	if err != nil {
 		return err
 	}
@@ -210,8 +237,8 @@ func matchWFTransfers(rs *runState) error {
 		slog.Info("wealthfolio transfers skipped: no matching bank side", "count", unmatched)
 	}
 	for _, m := range keepOnly {
-		// Pass 2: keep any stored pair, sync nothing.
-		rs.wf.matchedIDs[m.WF.SourceID] = true
+		// Pass 2: may keep a stored pair on this exact bank leg; syncs nothing.
+		rs.wf.keepLegs[m.WF.SourceID] = m.Actual.SourceID
 		rs.sum.Skipped++
 	}
 
@@ -582,7 +609,12 @@ func syncWFPairs(ctx context.Context, rs *runState) {
 		}
 	}
 	syncGonePairs(ctx, rs, sourceWealthfolio, func(p state.Pair) bool {
-		return rs.wf.matchedIDs[p.PairID] || rs.wf.keepIDs[p.PairID]
+		if rs.wf.matchedIDs[p.PairID] || rs.wf.keepIDs[p.PairID] {
+			return true
+		}
+		// A pass-2 match keeps the pair only on the bank leg it already holds.
+		leg, ok := rs.wf.keepLegs[p.PairID]
+		return ok && leg == p.LegBSourceID
 	})
 }
 
