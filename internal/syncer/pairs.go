@@ -254,7 +254,7 @@ func replacePair(ctx context.Context, rs *runState, stored state.Pair, mp mapped
 		rs.sum.Updated++
 		return nil
 	}
-	if err := deletePairLegs(ctx, rs, mp.source, stored); err != nil {
+	if err := deletePairLegs(ctx, rs, mp.source, stored, nil); err != nil {
 		return err
 	}
 	idA, idB, err := createPairLegs(ctx, rs, mp)
@@ -279,36 +279,91 @@ func syncGonePairs(ctx context.Context, rs *runState, source string, keep func(s
 		rs.itemError()
 		return
 	}
+	var gone []state.Pair
 	for _, p := range stored {
-		if keep(p) {
-			continue
+		if !keep(p) {
+			gone = append(gone, p)
 		}
-		if err := removePair(ctx, rs, source, p); err != nil {
+	}
+	if len(gone) == 0 {
+		return
+	}
+	// Survivors are decided once, before any delete. A failed read deletes
+	// nothing, so a live record is never removed on a guess.
+	survivors, err := liveSureIDs(rs)
+	if err != nil {
+		logItemError(entityTransferPair, err)
+		rs.itemError()
+		return
+	}
+	for _, p := range gone {
+		if err := removePair(ctx, rs, source, p, survivors); err != nil {
 			logItemError(entityTransferPair, err)
 			rs.itemError()
 		}
 	}
 }
 
-// removePair deletes a stored pair that is gone from the source (case D).
-func removePair(ctx context.Context, rs *runState, source string, p state.Pair) error {
+// liveSureIDs returns the Sure ids that a live standard-row state entry claims
+// (sync_entities, entity transaction, not deleted). When a stored pair is
+// removed, a leg still inside the sync window is synced by the standard stage,
+// which runs first. Sure dedupes that create on external_id to the pair leg's
+// record, so the entry holds the pair leg's Sure id. That record must survive.
+func liveSureIDs(rs *runState) (map[string]bool, error) {
+	out := make(map[string]bool)
+	for _, src := range []string{sourceActual, sourceWealthfolio} {
+		entities, err := rs.deps.Store.ListEntities(src, entityTransaction, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entities {
+			if e.SureID != "" {
+				out[e.SureID] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// pairSurvivors returns the Sure ids of the stored pair that must not be
+// deleted: the ids claimed by a live state entry. They are decided before any
+// delete of the pair, so the order of the two deletes cannot matter.
+func pairSurvivors(p state.Pair, claimed map[string]bool) map[string]bool {
+	keep := make(map[string]bool, 2)
+	for _, id := range []string{p.SureIDA, p.SureIDB} {
+		if claimed[id] {
+			keep[id] = true
+		}
+	}
+	return keep
+}
+
+// removePair deletes a stored pair that is gone from the source (case D). A leg
+// whose Sure id is claimed by a live standard-row entry is kept, and only the
+// other leg is deleted. The pair row is then marked deleted, so the surviving
+// record is tracked by its standard-row entry alone.
+func removePair(ctx context.Context, rs *runState, source string, p state.Pair, claimed map[string]bool) error {
 	logRemoved(entityTransferPair)
 	if !rs.writeOK() {
 		rs.sum.Deleted++
 		return nil
 	}
-	if err := deletePairLegs(ctx, rs, source, p); err != nil {
+	if err := deletePairLegs(ctx, rs, source, p, pairSurvivors(p, claimed)); err != nil {
 		return err
 	}
 	rs.sum.Deleted++
 	return nil
 }
 
-// deletePairLegs deletes both stored legs in Sure. A 404 on a leg counts as
-// done. A non-404 failure stops before the state is written, so the next run
-// retries both legs. The pair is marked deleted only after both legs are gone.
-func deletePairLegs(ctx context.Context, rs *runState, source string, p state.Pair) error {
+// deletePairLegs deletes the stored legs in Sure, except the ids in keep. A 404
+// on a leg counts as done. A non-404 failure stops before the state is written,
+// so the next run retries. The pair is marked deleted only after every leg that
+// is not kept is gone.
+func deletePairLegs(ctx context.Context, rs *runState, source string, p state.Pair, keep map[string]bool) error {
 	for _, id := range []string{p.SureIDA, p.SureIDB} {
+		if keep[id] {
+			continue
+		}
 		if err := rs.deps.Sure.DeleteTransaction(ctx, id); err != nil && !isNotFound(err) {
 			return err
 		}
