@@ -47,9 +47,9 @@ type splitParent struct {
 
 // syncSplitParents reconciles split parents and their children against Sure
 // (SPEC §4.3, §5). The parent is created before its children are attached. Only
-// parents inside the sync window (inSyncWindow) are mapped, so a stored parent
-// that left the window is deleted; parents in unmapped accounts are skipped and
-// never deleted. A deletion pass follows
+// parents inside the sync window (inSyncWindow) are synced, and a stored parent
+// outside it is deleted; parents in unmapped accounts are skipped and never
+// deleted. A deletion pass follows
 // the create and update pass. Item errors are counted with itemError and never
 // stop the run.
 func syncSplitParents(ctx context.Context, rs *runState) error {
@@ -57,6 +57,13 @@ func syncSplitParents(ctx context.Context, rs *runState) error {
 
 	currencies := accountCurrencies(rs.accounts)
 	parents, present := collectSplitParents(rs.transactions)
+	// A parent outside the window (for example on StartDate) is counted in the
+	// starting valuation, so its synced copy is deleted (case D).
+	for _, sp := range parents {
+		if !rs.inSyncWindow(sp.parent.Date) {
+			delete(present, sp.parent.SourceID)
+		}
+	}
 
 	noKids := 0
 	for _, sp := range parents {
