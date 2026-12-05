@@ -326,14 +326,14 @@ func (e *Engine) mapDomain(rs *runState) error {
 	if err != nil {
 		return err
 	}
-	// Only rows inside the sync window become domain rows. The full export
+	// Only rows dated on or after the history start become domain rows: the
+	// same rows the export held when it started at that date. The full export
 	// stays in rs.export for the starting balance (valuation.go), which sums
-	// every row on or before StartDate. Mapping the window only keeps the
-	// stages as they were when the export started at StartDate: a row that
-	// leaves the window is absent, so the deletion passes delete it (case D),
-	// and a transfer leg whose partner is outside the window is unlinked and
-	// syncs as a plain row.
-	txs, err := actual.MapTransactions(windowExport(rs), f)
+	// every row on or before StartDate. This set decides transfer linkage and
+	// which stored pairs are gone, so a leg dated on StartDate still links and
+	// is never deleted by the pair path. Which rows sync is decided per stage
+	// by inSyncWindow, which also leaves out StartDate itself by default.
+	txs, err := actual.MapTransactions(mappedExport(rs), f)
 	if err != nil {
 		return err
 	}
@@ -344,14 +344,16 @@ func (e *Engine) mapDomain(rs *runState) error {
 	return nil
 }
 
-// windowExport returns rs.export with only the top-level rows inside the sync
-// window (split children stay with their parent). A row whose date is not a
-// valid YYYY-MM-DD is kept, so MapTransactions still rejects it.
-func windowExport(rs *runState) actual.Export {
+// mappedExport returns rs.export with only the top-level rows dated on or
+// after the history start, inclusive (split children stay with their parent).
+// This is what the helper exported when it was run from that date. A row whose
+// date is not a valid YYYY-MM-DD is kept, so MapTransactions still rejects it.
+func mappedExport(rs *runState) actual.Export {
+	from := rs.historyStart()
 	out := rs.export
 	out.Transactions = make([]actual.Transaction, 0, len(rs.export.Transactions))
 	for _, tx := range rs.export.Transactions {
-		if _, err := time.Parse(isoDate, tx.Date); err != nil || rs.inSyncWindow(tx.Date) {
+		if _, err := time.Parse(isoDate, tx.Date); err != nil || tx.Date >= from {
 			out.Transactions = append(out.Transactions, tx)
 		}
 	}
