@@ -343,7 +343,7 @@ func splitParentWithName(name string) domain.Transaction {
 }
 
 func TestMapSplitParentPayeeUnchanged(t *testing.T) {
-	req, _, err := MapSplit(splitParentWithName("Parent Payee"), splitKids("Aldi", "Delhaize"), mapperResolver())
+	req, _, err := MapSplit(splitParentWithName("Parent Payee"), splitKids("Payee A", "Payee B"), mapperResolver())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -360,19 +360,19 @@ func TestMapSplitParentPayeeUnchanged(t *testing.T) {
 }
 
 func TestMapSplitBlankPayeeUsesCommonChildName(t *testing.T) {
-	req, _, err := MapSplit(splitParentWithName(""), splitKids("Aldi", "Aldi"), mapperResolver())
+	req, _, err := MapSplit(splitParentWithName(""), splitKids("Payee A", "Payee A"), mapperResolver())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if req.Name != "Aldi" {
-		t.Errorf("parent name = %q, want Aldi", req.Name)
+	if req.Name != "Payee A" {
+		t.Errorf("parent name = %q, want Payee A", req.Name)
 	}
 }
 
 func TestMapSplitBlankPayeeFallbackName(t *testing.T) {
 	cases := map[string][]string{
-		"children differ":     {"Aldi", "Delhaize"},
-		"one child blank":     {"Aldi", ""},
+		"children differ":     {"Payee A", "Payee B"},
+		"one child blank":     {"Payee A", ""},
 		"all children blank":  {"", ""},
 		"whitespace children": {" ", " "},
 	}

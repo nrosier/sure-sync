@@ -442,7 +442,7 @@ func TestCreateTradeEnvelopeHasNoCategoryOrNotes(t *testing.T) {
 		Amount:    decimal.RequireFromString("31.50"),
 		Fee:       decimal.RequireFromString("0.10"),
 		Currency:  "USD",
-		Ticker:    "IBM",
+		Ticker:    "TICK.B",
 	})
 	if err != nil {
 		t.Fatalf("CreateTrade: %v", err)
@@ -566,7 +566,7 @@ func TestTradeMoneyAndQtyFixedDecimals(t *testing.T) {
 		Amount:    decimal.RequireFromString("21"),
 		Fee:       decimal.Zero,
 		Currency:  "USD",
-		Ticker:    "IBM",
+		Ticker:    "TICK.B",
 	})
 	if err != nil {
 		t.Fatalf("CreateTrade: %v", err)
@@ -598,7 +598,7 @@ func TestTradeQtyKeepsNeededDecimals(t *testing.T) {
 		Amount:    decimal.RequireFromString("1.23"),
 		Fee:       decimal.Zero,
 		Currency:  "USD",
-		Ticker:    "IBM",
+		Ticker:    "TICK.B",
 	})
 	if err != nil {
 		t.Fatalf("CreateTrade: %v", err)
@@ -995,7 +995,7 @@ func TestListTradesPaginates(t *testing.T) {
 	f := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
 		switch r.URL.Query().Get("page") {
 		case "1":
-			okJSON(w, 200, tradePageBody(2, `{"id":"trade-1","account_id":"acc-1","date":"2026-01-02","type":"buy","security":{"ticker":"IBM"}},{"id":"trade-2","account_id":"acc-1","date":"2026-01-03","type":"sell","security":null}`))
+			okJSON(w, 200, tradePageBody(2, `{"id":"trade-1","account_id":"acc-1","date":"2026-01-02","type":"buy","security":{"ticker":"TICK.B"}},{"id":"trade-2","account_id":"acc-1","date":"2026-01-03","type":"sell","security":null}`))
 		case "2":
 			okJSON(w, 200, tradePageBody(2, `{"id":"trade-3","account_id":"acc-1","date":"2026-01-04","type":"dividend","security":{"ticker":"AAPL"}}`))
 		default:
@@ -1021,8 +1021,8 @@ func TestListTradesPaginates(t *testing.T) {
 	if trades[0].Type != TradeBuy || trades[0].Date != "2026-01-02" || trades[0].AccountID != "acc-1" {
 		t.Errorf("first trade = %+v, want type buy, date 2026-01-02, account acc-1", trades[0])
 	}
-	if trades[0].Security == nil || trades[0].Security.Ticker != "IBM" {
-		t.Errorf("first trade security = %+v, want ticker IBM", trades[0].Security)
+	if trades[0].Security == nil || trades[0].Security.Ticker != "TICK.B" {
+		t.Errorf("first trade security = %+v, want ticker TICK.B", trades[0].Security)
 	}
 	if trades[1].Security != nil {
 		t.Errorf("second trade security = %+v, want nil", trades[1].Security)

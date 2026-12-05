@@ -198,7 +198,7 @@ type Split struct {
 }
 
 // Trade is a Sure investment trade as returned by the API. Sure returns money
-// as display strings with a currency sign ("$471.34") and qty as a plain
+// as display strings with a currency sign ("$123.45") and qty as a plain
 // decimal; UnmarshalJSON parses both. Sure sends no "type" key: the activity is
 // in investment_activity_label ("Buy", "Sell", "Dividend", "Interest"), which
 // is lowercased into Type so it compares with the request type ("buy"). The
@@ -319,7 +319,7 @@ type tradeEnvelope struct {
 }
 
 // Valuation is a Sure account valuation as returned by the API. Sure returns
-// amount as a display string with a currency sign ("€1,000.00");
+// amount as a display string with a currency sign ("€1,234.56");
 // UnmarshalJSON parses it.
 type Valuation struct {
 	ID string `json:"id"`

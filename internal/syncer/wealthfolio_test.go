@@ -248,7 +248,7 @@ func wfDate(d string) string { return d + "T00:00:00.000+01:00" }
 func wfBuy(id, account, date, qty, price string) wealthfolio.Activity {
 	return wealthfolio.Activity{
 		ID: id, AccountID: wfStr(account), ActivityType: wfStr("BUY"), Status: wfStr("POSTED"),
-		Currency: wfStr("EUR"), Date: wfDate(date), Symbol: wfStr("IWDA.AS"),
+		Currency: wfStr("EUR"), Date: wfDate(date), Symbol: wfStr("TICK.A"),
 		Quantity: wfDec(qty), UnitPrice: wfDec(price), Fee: wfDec("1"),
 	}
 }
@@ -256,7 +256,7 @@ func wfBuy(id, account, date, qty, price string) wealthfolio.Activity {
 func wfDividend(id, account, date, amount, tax string) wealthfolio.Activity {
 	return wealthfolio.Activity{
 		ID: id, AccountID: wfStr(account), ActivityType: wfStr("DIVIDEND"), Status: wfStr("POSTED"),
-		Currency: wfStr("USD"), Date: wfDate(date), Symbol: wfStr("IBM"),
+		Currency: wfStr("USD"), Date: wfDate(date), Symbol: wfStr("TICK.B"),
 		Amount: wfDec(amount), Tax: wfDec(tax),
 	}
 }
@@ -321,7 +321,7 @@ func TestWF_FourCases(t *testing.T) {
 	}
 	// Each trade sends a ticker, its own currency, and no manual ticker.
 	for _, tr := range fs.trades {
-		if tr.Ticker != "IWDA.AS" || tr.ManualTicker != "" || tr.Currency != "EUR" || tr.AccountID != "sure-inv" {
+		if tr.Ticker != "TICK.A" || tr.ManualTicker != "" || tr.Currency != "EUR" || tr.AccountID != "sure-inv" {
 			t.Errorf("trade = %+v, want ticker, EUR, sure-inv", tr)
 		}
 	}
