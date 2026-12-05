@@ -2,6 +2,7 @@ package actual
 
 import (
 	"fmt"
+	"strings"
 
 	"sure-sync/internal/domain"
 )
@@ -59,20 +60,58 @@ func MapCategories(e Export, f Filters) ([]domain.Category, error) {
 			Hidden:   derefBool(g.Hidden),
 		})
 	}
+	groupNames := make(map[string]string, len(e.CategoryGroups))
+	for _, g := range e.CategoryGroups {
+		groupNames[g.ID] = derefString(g.Name)
+	}
+	keeper := plainNameKeepers(e, f)
 	for _, c := range e.Categories {
 		name := derefString(c.Name)
 		if f.CategoryExcluded(c.ID, name) {
 			continue
 		}
+		groupID := derefString(c.GroupID)
+		if k := keeper[strings.ToLower(name)]; k.groupID != groupID {
+			if g := groupNames[groupID]; g != "" {
+				name = g + " " + name
+			}
+		}
 		out = append(out, domain.Category{
 			Source:         "actual",
 			SourceID:       c.ID,
 			Name:           name,
-			ParentSourceID: derefString(c.GroupID),
+			ParentSourceID: groupID,
 			Hidden:         derefBool(c.Hidden),
 		})
 	}
 	return out, nil
+}
+
+// nameKeeper is the child category that keeps a shared name unprefixed.
+type nameKeeper struct {
+	id      string
+	groupID string
+}
+
+// plainNameKeepers picks, for each lowercased child category name, the kept
+// child with the lowest lowercased source id. Sure rejects a second category
+// with the same name in a family, so MapCategories names every other child of
+// that name in a different group "<Group name> <Name>". Choosing by id, not by
+// export order, keeps the result the same across runs and reorderings.
+func plainNameKeepers(e Export, f Filters) map[string]nameKeeper {
+	out := make(map[string]nameKeeper)
+	for _, c := range e.Categories {
+		name := derefString(c.Name)
+		if f.CategoryExcluded(c.ID, name) {
+			continue
+		}
+		key := strings.ToLower(name)
+		id := strings.ToLower(c.ID)
+		if k, ok := out[key]; !ok || id < k.id {
+			out[key] = nameKeeper{id: id, groupID: derefString(c.GroupID)}
+		}
+	}
+	return out
 }
 
 func derefString(s *string) string {
