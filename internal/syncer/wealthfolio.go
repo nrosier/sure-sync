@@ -163,9 +163,11 @@ func matchWFTransfers(rs *runState) error {
 	if len(rs.wf.mapped.Transfers) == 0 {
 		return nil
 	}
+	// Only rows inside the sync window are candidates, so a row outside it
+	// (on StartDate by default) cannot take a match from an in-window row.
 	var candidates []domain.Transaction
 	for _, t := range rs.transactions {
-		if isStandardTransaction(t) {
+		if isStandardTransaction(t) && rs.inSyncWindow(t.Date) {
 			candidates = append(candidates, t)
 		}
 	}
@@ -180,7 +182,8 @@ func matchWFTransfers(rs *runState) error {
 
 	for _, m := range matches {
 		rs.wf.matchedIDs[m.WF.SourceID] = true
-		eligible := rs.inSyncWindow(m.WF.Date) && rs.inSyncWindow(m.Actual.Date) &&
+		// The Actual leg is inside the window: only such rows are candidates.
+		eligible := rs.inSyncWindow(m.WF.Date) &&
 			!rs.wf.unmapped[m.WF.AccountSourceID] && !rs.accountSkipped(m.Actual.AccountSourceID)
 		if _, ok := rs.resolver.Accounts[m.Actual.AccountSourceID]; !ok {
 			eligible = false

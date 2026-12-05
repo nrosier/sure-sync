@@ -708,3 +708,141 @@ func TestHistorySplitParentWindow(t *testing.T) {
 		t.Fatal("the pre-window split parent reached Sure")
 	}
 }
+
+// Default config (history_start_date unset). Legs A and B, both after
+// start_date, sync as one pair. A is then re-dated to exactly start_date. The
+// export used to include start_date, so A stayed linked and the pair survived.
+// The pair must not be deleted, B must stay in Sure (no DELETE for either
+// leg), and the next run sends nothing.
+func TestHistoryPairLegRedatedToStartDateKeepsPair(t *testing.T) {
+	export := histExport()
+	legA, legB := histTransfer("pair-a", "2026-02-01", "pair-b", "2026-02-01", 1500)
+	export.Transactions = append(export.Transactions, legA, legB)
+	mock := integWFMock()
+	h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), export, "", false, false)
+	h.run(false)
+	pairs, err := h.store.ListPairs(sourceActual, false)
+	if err != nil || len(pairs) != 1 {
+		t.Fatalf("run 1 pairs = %d (err %v), want 1", len(pairs), err)
+	}
+	stored := pairs[0]
+	mock.takeMutations()
+
+	idx := h.reader.indexOf(t, "pair-a")
+	txs := append([]actual.Transaction(nil), h.reader.export.Transactions...)
+	txs[idx].Date = histStart
+	h.reader.export.Transactions = txs
+
+	h.run(false)
+	for _, m := range mock.takeMutations() {
+		if m.method == http.MethodDelete {
+			t.Fatalf("run 2 sent DELETE %s, want no delete for either leg", m.path)
+		}
+	}
+	pairs, err = h.store.ListPairs(sourceActual, false)
+	if err != nil || len(pairs) != 1 || pairs[0].SureIDA != stored.SureIDA || pairs[0].SureIDB != stored.SureIDB {
+		t.Fatalf("run 2 pairs = %+v (err %v), want the stored pair kept", pairs, err)
+	}
+	if b := txByExternalSuffix(mock, "pair-b"); b == nil {
+		t.Fatal("leg B is gone from Sure")
+	}
+	if a := txByExternalSuffix(mock, "pair-a"); a == nil {
+		t.Fatal("leg A is gone from Sure")
+	}
+
+	h.run(false)
+	if n := len(mock.takeMutations()); n != 0 {
+		t.Fatalf("run 3 sent %d mutating requests, want 0", n)
+	}
+}
+
+// Default config: a Wealthfolio transfer has two Actual candidates of the same
+// amount, one on start_date (outside the window, 1 day away) and one inside it
+// (2 days away). The in-window one must win, and the start_date row, which the
+// anchor counts, must never reach Sure.
+func TestHistoryWFTransferStartDateCandidateLoses(t *testing.T) {
+	transfer := wealthfolio.Activity{
+		ID: "wf-t", AccountID: wfStr(integWFAccount), ActivityType: wfStr("TRANSFER_IN"), Status: wfStr("POSTED"),
+		Currency: wfStr("EUR"), Date: wfDate("2026-01-02"), Amount: wfDec("250"),
+	}
+	export := histExport()
+	export.Transactions = append(export.Transactions,
+		histRow("bank-on-start", integActualAccountA, -25000, histStart), // 1 day away, outside the window
+		histRow("bank-in", integActualAccountA, -25000, "2026-01-04"),    // 2 days away, inside
+	)
+	mock := integWFMock()
+	h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), export, "", false, false)
+	e := New(Deps{
+		Reader: h.reader, Sure: h.engine.deps.Sure, Store: h.store,
+		AccountMap:     map[string]string{integActualAccountA: integSureAccountA, integActualAccountB: integSureAccountB},
+		ActualCurrency: map[string]string{integActualAccountA: "EUR", integActualAccountB: "EUR"},
+		StartDate:      histStart,
+		WFReader:       &fakeWFReader{rows: []wealthfolio.Activity{transfer}},
+		WFAccountMap:   map[string]string{integWFAccount: integSureInvest},
+		WFTransferMap:  map[string]string{integWFAccount: integActualAccountA},
+	})
+	sum, err := e.Run(context.Background(), false)
+	if err != nil || sum.Errors != 0 {
+		t.Fatalf("run: err=%v sum=%s", err, sum)
+	}
+	pairs, err := h.store.ListPairs(sourceWealthfolio, false)
+	if err != nil || len(pairs) != 1 {
+		t.Fatalf("wealthfolio pairs = %d (err %v), want 1", len(pairs), err)
+	}
+	if pairs[0].LegASourceID != "bank-in" && pairs[0].LegBSourceID != "bank-in" {
+		t.Fatalf("pair legs = %s / %s, want bank-in", pairs[0].LegASourceID, pairs[0].LegBSourceID)
+	}
+	if txByExternalSuffix(mock, "bank-on-start") != nil {
+		t.Fatal("the start_date Actual row reached Sure")
+	}
+}
+
+// Default config: a synced split parent re-dated to start_date is counted in
+// the anchor, so its Sure copy is deleted once; the next run sends nothing.
+func TestHistorySplitRedatedToStartDateIsDeleted(t *testing.T) {
+	tr := true
+	p := histRow("split-x", integActualAccountA, -1000, "2026-03-03")
+	p.IsParent = &tr
+	for i, c := range []int64{-600, -400} {
+		k := histRow(fmt.Sprintf("split-x-k%d", i), integActualAccountA, c, "2026-03-03")
+		k.IsChild, k.ParentID = &tr, &p.ID
+		p.Subtransactions = append(p.Subtransactions, k)
+	}
+	export := histExport()
+	export.Transactions = append(export.Transactions, p)
+	mock := integWFMock()
+	h := newHistHarness(t, mock, filepath.Join(t.TempDir(), "s.db"), export, "", false, false)
+	h.run(false)
+	stored, found, _ := h.store.GetEntity(sourceActual, entitySplit, "split-x")
+	if !found {
+		t.Fatal("run 1 did not sync the split parent")
+	}
+	mock.takeMutations()
+
+	idx := h.reader.indexOf(t, "split-x")
+	txs := append([]actual.Transaction(nil), h.reader.export.Transactions...)
+	txs[idx].Date = histStart
+	for i := range txs[idx].Subtransactions {
+		txs[idx].Subtransactions[i].Date = histStart
+	}
+	h.reader.export.Transactions = txs
+
+	sum := h.run(false)
+	muts := mock.takeMutations()
+	deletes := 0
+	for _, m := range muts {
+		if m.method == http.MethodDelete {
+			deletes++
+		}
+	}
+	if deletes == 0 || sum.Deleted != 1 {
+		t.Fatalf("run 2: deletes=%d summary=%s, want the split parent %s deleted", deletes, sum, stored.SureID)
+	}
+	if e, _, _ := h.store.GetEntity(sourceActual, entitySplit, "split-x"); !e.IsDeleted {
+		t.Fatal("split state not marked deleted")
+	}
+	h.run(false)
+	if n := len(mock.takeMutations()); n != 0 {
+		t.Fatalf("run 3 sent %d mutating requests, want 0", n)
+	}
+}
