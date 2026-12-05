@@ -319,7 +319,7 @@ type tradeEnvelope struct {
 }
 
 // Valuation is a Sure account valuation as returned by the API. Sure returns
-// amount as a display string with a currency sign ("€1,000.00");
+// amount as a display string with a currency sign ("€1,234.56");
 // UnmarshalJSON parses it.
 type Valuation struct {
 	ID string `json:"id"`

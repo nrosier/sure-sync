@@ -21,7 +21,7 @@ func guardRow(t *testing.T, id, account, date, qty string) sure.Trade {
 		qtyField = `"qty":null,`
 	}
 	return decodedTrade(t, `{"id":"`+id+`","date":"`+date+`",`+acct+qtyField+
-		`"investment_activity_label":"Buy","price":"€10.00","security":{"ticker":"TICK.A"}}`)
+		`"investment_activity_label":"Buy","price":"€12.34","security":{"ticker":"TICK.A"}}`)
 }
 
 // Finding 1: a valuation on another account, with the same date, note and
@@ -57,10 +57,10 @@ func TestGuardIgnoresOtherAccountTrade(t *testing.T) {
 	}
 }
 
-// Finding 3a: Sure holds same-day buys with qty 2.2 and 2.4413. A Wealthfolio
+// Finding 3a: Sure holds same-day buys with qty 2.4 and 2.4413. A Wealthfolio
 // buy of 2.4413 maps to the 2.4413 row, whatever the list order.
 func TestGuardExactBeforeRounded(t *testing.T) {
-	for _, order := range [][]string{{"2.2", "2.4413"}, {"2.4413", "2.2"}} {
+	for _, order := range [][]string{{"2.4", "2.4413"}, {"2.4413", "2.4"}} {
 		st := newWFStore()
 		gs := newGuardSure()
 		gs.existing["sure-inv"] = []sure.Trade{
@@ -79,27 +79,27 @@ func TestGuardExactBeforeRounded(t *testing.T) {
 }
 
 // Finding 3a: a rounded match never takes the row another pending trade needs
-// exactly. Wealthfolio has 2.4413 (sorted first by id) and 2.2; Sure shows
-// 2.4413 as "2.21" (fewer places) and holds 2.2 exactly.
+// exactly. Wealthfolio has 2.4413 (sorted first by id) and 2.4; Sure shows
+// 2.4413 as "2.44" (fewer places) and holds 2.4 exactly.
 func TestGuardRoundedDoesNotStealExactRow(t *testing.T) {
 	st := newWFStore()
 	gs := newGuardSure()
 	gs.existing["sure-inv"] = []sure.Trade{
-		guardRow(t, "sure-2.2", "sure-inv", "2026-12-03", "2.2"),
-		guardRow(t, "sure-2.21", "sure-inv", "2026-12-03", "2.21"),
+		guardRow(t, "sure-2.4", "sure-inv", "2026-12-03", "2.4"),
+		guardRow(t, "sure-2.44", "sure-inv", "2026-12-03", "2.44"),
 	}
 	deps := wfDeps(gs.wfSure, st, wfExport(),
 		wfBuy("a-1", "wf-inv", "2026-12-03", "2.4413", "10"),
-		wfBuy("a-2", "wf-inv", "2026-12-03", "2.2", "10"))
+		wfBuy("a-2", "wf-inv", "2026-12-03", "2.4", "10"))
 	deps.Sure = gs
 	if sum := runWF(t, deps, false); sum.Created != 0 {
 		t.Fatalf("created = %d, want both adopted", sum.Created)
 	}
-	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.21" {
-		t.Errorf("a-1 (2.4413) seeded %q, want sure-2.21", e.SureID)
+	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.44" {
+		t.Errorf("a-1 (2.4413) seeded %q, want sure-2.44", e.SureID)
 	}
-	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-2"); e.SureID != "sure-2.2" {
-		t.Errorf("a-2 (2.2) seeded %q, want sure-2.2", e.SureID)
+	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-2"); e.SureID != "sure-2.4" {
+		t.Errorf("a-2 (2.4) seeded %q, want sure-2.4", e.SureID)
 	}
 }
 
@@ -136,7 +136,7 @@ func TestRoundedMatchZero(t *testing.T) {
 		ok        bool
 	}{
 		{"0.4", "0", false}, {"0", "0.4", false}, {"0", "0", false}, // zero is matched only by the exact pass
-		{"2.4413", "2.21", true}, {"2.4413", "2.2", true}, {"2.26", "2.2", false},
+		{"2.4413", "2.44", true}, {"2.4413", "2.4", true}, {"2.46", "2.4", false},
 	}
 	for _, c := range cases {
 		if got := roundedMatch(d(c.want), d(c.got)); got != c.ok {
@@ -270,7 +270,7 @@ func TestCashTradeDeleteUsesTransactions(t *testing.T) {
 // Two rows both round to a request: the guard fails closed in either reply
 // order, creates nothing for the account, and counts one item error.
 func TestGuardAmbiguousRoundedMatchFailsClosed(t *testing.T) {
-	for _, order := range [][]string{{"2.2", "2.21"}, {"2.21", "2.2"}} {
+	for _, order := range [][]string{{"2.4", "2.44"}, {"2.44", "2.4"}} {
 		st := newWFStore()
 		gs := newGuardSure()
 		gs.existing["sure-inv"] = []sure.Trade{
@@ -279,7 +279,7 @@ func TestGuardAmbiguousRoundedMatchFailsClosed(t *testing.T) {
 		}
 		deps := wfDeps(gs.wfSure, st, wfExport(),
 			wfBuy("a-1", "wf-inv", "2026-12-03", "2.4413", "10"),
-			wfBuy("a-2", "wf-inv", "2026-12-03", "2.2049", "10"))
+			wfBuy("a-2", "wf-inv", "2026-12-03", "2.4049", "10"))
 		deps.Sure = gs
 		sum := runWF(t, deps, false)
 		if sum.Created != 0 || len(gs.trades) != 0 || sum.Errors != 1 || st.dataWrites() != 0 {
@@ -292,14 +292,14 @@ func TestGuardAmbiguousRoundedMatchFailsClosed(t *testing.T) {
 func TestGuardSingleRoundedCandidateStillMatches(t *testing.T) {
 	st := newWFStore()
 	gs := newGuardSure()
-	gs.existing["sure-inv"] = []sure.Trade{guardRow(t, "sure-2.21", "sure-inv", "2026-12-03", "2.21")}
+	gs.existing["sure-inv"] = []sure.Trade{guardRow(t, "sure-2.44", "sure-inv", "2026-12-03", "2.44")}
 	deps := wfDeps(gs.wfSure, st, wfExport(), wfBuy("a-1", "wf-inv", "2026-12-03", "2.4413", "10"))
 	deps.Sure = gs
 	if sum := runWF(t, deps, false); sum.Created != 0 || sum.Errors != 0 {
 		t.Fatalf("created=%d errors=%d, want 0, 0", sum.Created, sum.Errors)
 	}
-	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.21" {
-		t.Fatalf("seeded %q, want sure-2.21", e.SureID)
+	if e, _ := st.entity(sourceWealthfolio, entityTrade, "a-1"); e.SureID != "sure-2.44" {
+		t.Fatalf("seeded %q, want sure-2.44", e.SureID)
 	}
 }
 
@@ -309,13 +309,13 @@ func TestGuardAmbiguousBlocksEarlierTrades(t *testing.T) {
 	st := newWFStore()
 	gs := newGuardSure()
 	gs.existing["sure-inv"] = []sure.Trade{
-		guardRow(t, "sure-2.2", "sure-inv", "2026-12-05", "2.2"),
-		guardRow(t, "sure-2.21", "sure-inv", "2026-12-05", "2.21"),
+		guardRow(t, "sure-2.4", "sure-inv", "2026-12-05", "2.4"),
+		guardRow(t, "sure-2.44", "sure-inv", "2026-12-05", "2.44"),
 	}
 	deps := wfDeps(gs.wfSure, st, wfExport(),
 		wfBuy("a-0", "wf-inv", "2026-12-03", "5", "10"),
 		wfBuy("a-1", "wf-inv", "2026-12-05", "2.4413", "10"),
-		wfBuy("a-2", "wf-inv", "2026-12-05", "2.2049", "10"))
+		wfBuy("a-2", "wf-inv", "2026-12-05", "2.4049", "10"))
 	deps.Sure = gs
 	sum := runWF(t, deps, false)
 	if sum.Created != 0 || len(gs.trades) != 0 || sum.Errors != 1 || st.dataWrites() != 0 {

@@ -32,9 +32,9 @@ func integWFRows() []wealthfolio.Activity {
 		}
 	}
 	buy := act("wf-buy-1", "BUY", "2026-03-02")
-	buy.Symbol, buy.Quantity, buy.UnitPrice, buy.Fee = wfStr("TICK.D"), wfDec("2.4413"), wfDec("67.89"), wfDec("0")
+	buy.Symbol, buy.Quantity, buy.UnitPrice, buy.Fee = wfStr("TICK.B"), wfDec("2.4413"), wfDec("67.89"), wfDec("0")
 	div := act("wf-div-1", "DIVIDEND", "2026-03-10")
-	div.Symbol, div.Amount, div.Tax = wfStr("TICK.D"), wfDec("0.17"), wfDec("0.03")
+	div.Symbol, div.Amount, div.Tax = wfStr("TICK.B"), wfDec("0.17"), wfDec("0.03")
 	dep := act("wf-dep-1", "DEPOSIT", "2026-03-01")
 	dep.Amount = wfDec("1000")
 	wd := act("wf-wd-1", "WITHDRAWAL", "2026-03-20")
